@@ -1,5 +1,3 @@
 node_modules
 dist
 .env
-scripts/telegram-me.ts
-src/telegram/bot.ts
