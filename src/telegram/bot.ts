@@ -1,8 +1,7 @@
 import { Bot } from "grammy";
 import { config } from "../config.js";
 import { saveIncoming, replyAndStore } from "./store.js";
-import { findEntityForMessage } from "./message-entity-links.js";
-
+import { findWhatAReplyRefersTo } from "./find-what-a-reply-refers-to.js";
 export function buildBot() {
   const bot = new Bot(config.TELEGRAM_BOT_TOKEN);
 
@@ -36,18 +35,21 @@ export function buildBot() {
     )
   );
 
-    bot.on("message:text", async (ctx) => {
+      bot.on("message:text", async (ctx) => {
     const repliedTo = ctx.message.reply_to_message?.message_id;
 
     if (repliedTo) {
-      const entity = await findEntityForMessage(ctx.chat.id, repliedTo);
-      if (entity) {
-        return replyAndStore(
-          ctx,
-          `You replied about: ${entity.entityType} / ${entity.entityId}`
-        );
-      }
-      return replyAndStore(ctx, "You replied to a message that isn't linked to anything.");
+      const found = await findWhatAReplyRefersTo(ctx.chat.id, repliedTo);
+      const entityPart = found.entity
+        ? `${found.entity.entityType} / ${found.entity.entityId}`
+        : "none";
+      const textPart = found.repliedMessageText
+        ? found.repliedMessageText.slice(0, 60)
+        : "not stored";
+      return replyAndStore(
+        ctx,
+        `Linked entity: ${entityPart}\nMessage you replied to: ${textPart}`
+      );
     }
 
     return replyAndStore(ctx, `You said: ${ctx.message.text}`);
