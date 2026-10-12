@@ -1,6 +1,7 @@
 import { Bot } from "grammy";
 import { config } from "../config.js";
 import { saveIncoming, replyAndStore } from "./store.js";
+import { findEntityForMessage } from "./message-entity-links.js";
 
 export function buildBot() {
   const bot = new Bot(config.TELEGRAM_BOT_TOKEN);
@@ -35,9 +36,22 @@ export function buildBot() {
     )
   );
 
-  bot.on("message:text", (ctx) =>
-    replyAndStore(ctx, `You said: ${ctx.message.text}`)
-  );
+    bot.on("message:text", async (ctx) => {
+    const repliedTo = ctx.message.reply_to_message?.message_id;
+
+    if (repliedTo) {
+      const entity = await findEntityForMessage(ctx.chat.id, repliedTo);
+      if (entity) {
+        return replyAndStore(
+          ctx,
+          `You replied about: ${entity.entityType} / ${entity.entityId}`
+        );
+      }
+      return replyAndStore(ctx, "You replied to a message that isn't linked to anything.");
+    }
+
+    return replyAndStore(ctx, `You said: ${ctx.message.text}`);
+  });
 
   bot.catch((err) => {
     console.error("Telegram bot error:", err.message);

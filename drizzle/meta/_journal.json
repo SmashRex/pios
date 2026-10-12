@@ -15,6 +15,13 @@
       "when": 1791787274408,
       "tag": "0001_pink_bedlam",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1791789510902,
+      "tag": "0002_dazzling_mercury",
+      "breakpoints": true
     }
   ]
 }
