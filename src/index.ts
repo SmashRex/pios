@@ -2,8 +2,8 @@ import { config } from "./config.js";
 import { buildServer } from "./server.js";
 import { buildBot } from "./telegram/bot.js";
 
-const app = buildServer();
 const bot = buildBot();
+const app = buildServer(bot);
 
 try {
   await app.listen({ port: config.PORT, host: "0.0.0.0" });
@@ -13,7 +13,7 @@ try {
 }
 
 // Local development uses long polling. In production we'll switch to a webhook.
-if (config.NODE_ENV === "development") {
+if (config.TELEGRAM_MODE === "polling") {
   bot
     .start({
       onStart: (info) =>
