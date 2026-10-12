@@ -14,6 +14,8 @@ const envSchema = z.object({
     .enum(["fatal", "error", "warn", "info", "debug", "trace"])
     .default("info"),
     DATABASE_URL: z.string().startsWith("postgres"),
+    TELEGRAM_BOT_TOKEN: z.string().min(1),
+      TELEGRAM_OWNER_CHAT_ID: z.coerce.number().int(),
 });
 
 const parsed = envSchema.safeParse(process.env);
