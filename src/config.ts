@@ -17,7 +17,8 @@ const envSchema = z.object({
     TELEGRAM_BOT_TOKEN: z.string().min(1),
     TELEGRAM_OWNER_CHAT_ID: z.coerce.number().int(),
     TELEGRAM_WEBHOOK_SECRET: z.string().min(16),
-      TELEGRAM_MODE: z.enum(["polling", "webhook"]).default("polling"),
+    TELEGRAM_MODE: z.enum(["polling", "webhook"]).default("polling"),
+    GEMINI_API_KEY: z.string().min(1),
 });
 
 const parsed = envSchema.safeParse(process.env);
