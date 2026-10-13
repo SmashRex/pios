@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, bigint, timestamp, unique } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, bigint, timestamp, unique, integer } from "drizzle-orm/pg-core";
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -43,5 +43,22 @@ export const telegramMessageEntityLinks = pgTable(
       t.chatId,
       t.messageId
     ),
+  ]
+);
+
+export const geminiModelDailyUsage = pgTable(
+  "gemini_model_daily_usage",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    modelId: text("model_id").notNull(),
+    quotaDay: text("quota_day").notNull(), // Pacific date, like "2026-10-12"
+    requestCount: integer("request_count").notNull().default(0),
+    lastRateLimitedAt: timestamp("last_rate_limited_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    unique("gemini_model_daily_usage_model_day_unique").on(t.modelId, t.quotaDay),
   ]
 );

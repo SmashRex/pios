@@ -22,6 +22,13 @@
       "when": 1791789510902,
       "tag": "0002_dazzling_mercury",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1791793220381,
+      "tag": "0003_equal_vance_astro",
+      "breakpoints": true
     }
   ]
 }
