@@ -5,9 +5,10 @@ export type LoadedPrompt = { id: string; version: number; text: string };
 
 export async function loadPrompt(
   name: string,
-  values: Record<string, string> = {}
+  values: Record<string, string> = {},
+  folder: string = "tasks"
 ): Promise<LoadedPrompt> {
-  const file = join(process.cwd(), "prompts", "tasks", `${name}.md`);
+  const file = join(process.cwd(), "prompts", folder, `${name}.md`);
   const raw = await readFile(file, "utf8");
 
   const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
