@@ -4,6 +4,7 @@ export type AiRequest = {
   tier: ModelTier;
   prompt: string;
   systemInstruction?: string;
+  expectJson?: boolean;
 };
 
 export type ProviderReply = {
@@ -21,7 +22,14 @@ export type AiAnswer = ProviderReply & {
 export class ModelRateLimitedError extends Error {}
 
 // Raised when a model is down, missing, timed out, or returned nothing usable.
-export class ModelUnavailableError extends Error {}
+// temporary = true means it is probably a short hiccup, so no cooldown is needed.
+export class ModelUnavailableError extends Error {
+  temporary: boolean;
+  constructor(message: string, temporary = false) {
+    super(message);
+    this.temporary = temporary;
+  }
+}
 
 export interface AiProvider {
   name: string;

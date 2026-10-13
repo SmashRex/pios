@@ -21,6 +21,21 @@ type Options = {
   models?: GeminiModel[]; // lets tests use fake models
 };
 
+// Usage counts are only an estimate, so a failed lookup must not block an answer.
+async function readUsageSafely() {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      return await getUsageForToday();
+    } catch (e) {
+      const cause = (e as { cause?: { code?: string; message?: string } }).cause;
+      console.warn(
+        `[db] usage lookup failed (attempt ${attempt}): ${cause?.code ?? ""} ${cause?.message ?? (e as Error).message}`
+      );
+    }
+  }
+  return [];
+}
+
 export async function askAiWithFallback(
   request: AiRequest,
   options: Options = {}
@@ -28,7 +43,7 @@ export async function askAiWithFallback(
   const provider = options.provider ?? geminiProvider;
   const candidates = options.models ?? getModelsToTry(request.tier);
 
-  const usage = await getUsageForToday();
+  const usage = await readUsageSafely();
   const available = filterModelsWithRoom(candidates, usage);
 
   if (available.length === 0) {
@@ -49,12 +64,17 @@ export async function askAiWithFallback(
       return { ...reply, modelId: model.id, latencyMs: Date.now() - started };
     } catch (err) {
       if (err instanceof ModelRateLimitedError || err instanceof ModelUnavailableError) {
-                console.warn(`[ai] ${model.id} failed: ${(err as Error).message}`);
-        // Both cases: skip this model for a few minutes and try the next one.
-        await markModelRateLimited(model.id).catch((e) =>
-          console.error("could not save cooldown:", e.message)
-        );
-        failures.push((err as Error).message);
+        const message = (err as Error).message;
+        console.warn(`[ai] ${model.id} failed: ${message}`);
+
+        // A short hiccup does not lock the model out. Anything else gets a cooldown.
+        const isShortHiccup = err instanceof ModelUnavailableError && err.temporary;
+        if (!isShortHiccup) {
+          await markModelRateLimited(model.id).catch((e) =>
+            console.error("could not save cooldown:", e.message)
+          );
+        }
+        failures.push(message);
         continue;
       }
       throw err;
