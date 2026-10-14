@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, bigint, timestamp, unique, integer } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, bigint, timestamp, unique, integer, boolean } from "drizzle-orm/pg-core";
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -62,3 +62,35 @@ export const geminiModelDailyUsage = pgTable(
     unique("gemini_model_daily_usage_model_day_unique").on(t.modelId, t.quotaDay),
   ]
 );
+
+export const newsSources = pgTable("news_sources", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull().unique(),
+  feedUrl: text("feed_url").notNull().unique(),
+  trustTier: integer("trust_tier").notNull(), // 1 official, 2 reputable press, 3 community, 4 unknown
+  enabled: boolean("enabled").notNull().default(true),
+  checkEveryMinutes: integer("check_every_minutes").notNull().default(60),
+  etag: text("etag"),
+  lastModified: text("last_modified"),
+  lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+  lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+  consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+  lastError: text("last_error"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const newsItems = pgTable("news_items", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  sourceId: uuid("source_id")
+    .notNull()
+    .references(() => newsSources.id, { onDelete: "cascade" }),
+  url: text("url").notNull(),
+  canonicalUrl: text("canonical_url").notNull().unique(),
+  title: text("title").notNull(),
+  summary: text("summary"),
+  publishedAt: timestamp("published_at", { withTimezone: true }), // empty when the feed gives no date
+  contentHash: text("content_hash").notNull(),
+  foundAtSetup: boolean("found_at_setup").notNull().default(false),
+  firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+});

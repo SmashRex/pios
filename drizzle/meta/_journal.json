@@ -29,6 +29,13 @@
       "when": 1791793220381,
       "tag": "0003_equal_vance_astro",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1791965878687,
+      "tag": "0004_free_gateway",
+      "breakpoints": true
     }
   ]
 }
