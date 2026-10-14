@@ -2,6 +2,9 @@ import { Bot } from "grammy";
 import { config } from "../config.js";
 import { saveIncoming, replyAndStore } from "./store.js";
 import { handleTextMessage } from "./handle-text-message.js";
+import { finishWorkingOnMessage, startWorkingOnMessage } from "./track-overlapping-messages.js";
+import { sequentialize } from "@grammyjs/runner";
+
 export function buildBot() {
   const bot = new Bot(config.TELEGRAM_BOT_TOKEN);
 
@@ -17,6 +20,23 @@ export function buildBot() {
 
     await next();
   });
+
+  // 1b. Note which messages are being worked on, so replies can be tagged when messages overlap.
+  bot.use(async (ctx, next) => {
+    const chatId = ctx.chat?.id;
+    const messageId = ctx.message?.message_id;
+    if (!chatId || !messageId) return next();
+
+    startWorkingOnMessage(chatId, messageId);
+    try {
+      await next();
+    } finally {
+      finishWorkingOnMessage(chatId, messageId);
+    }
+  });
+
+    // 1c. Handle one message at a time per chat, in the order they arrived (a queue).
+  bot.use(sequentialize((ctx) => ctx.chat?.id.toString()));
 
   // 2. Save the message. If we have already seen it, stop here.
   bot.use(async (ctx, next) => {

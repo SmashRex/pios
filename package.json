@@ -17,6 +17,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@grammyjs/runner": "^2.0.3",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.5",
     "grammy": "^1.46.0",

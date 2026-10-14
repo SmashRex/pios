@@ -13,10 +13,12 @@ const pool = new pg.Pool({
 
 try {
   const result = await pool.query(
-    `select direction, message_id, update_id, reply_to_message_id, left(text, 40) as text
+    `select direction, message_id, reply_to_message_id,
+            to_char(created_at at time zone 'Africa/Lagos', 'HH24:MI:SS') as time,
+            left(text, 30) as text
      from telegram_messages
      order by created_at desc
-     limit 10`
+     limit 12`
   );
   console.table(result.rows);
 } catch (e) {

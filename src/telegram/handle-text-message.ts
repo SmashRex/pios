@@ -4,6 +4,7 @@ import { classifyUserMessage, type MessageLabel } from "../ai/classify-user-mess
 import { loadPrompt } from "../ai/load-prompt.js";
 import { findWhatAReplyRefersTo } from "./find-what-a-reply-refers-to.js";
 import { replyAndStore } from "./store.js";
+import { describeNow } from "../current-date-and-time.js";
 
 // Features that do not exist yet. The bot says so instead of guessing.
 const NOT_BUILT_YET: Partial<Record<MessageLabel["intent"], string>> = {
@@ -44,6 +45,7 @@ export async function handleTextMessage(ctx: Context) {
 
     const system = await loadPrompt("core-agent", {}, "system");
     const task = await loadPrompt("answer-chat-message", {
+      current_time: describeNow(),
       message: message.text.slice(0, 2000),
       replied_text: repliedText ? repliedText.slice(0, 1500) : "none",
     });
