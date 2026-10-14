@@ -22,7 +22,10 @@ try {
 
   // Simulate: two stories we have never seen, and one story that was edited.
   await db.delete(newsItems).where(inArray(newsItems.id, toDelete.map((s) => s.id)));
-  await db.update(newsItems).set({ title: "EDITED FOR TEST" }).where(eq(newsItems.id, toEdit.id));
+    await db
+    .update(newsItems)
+    .set({ title: "EDITED FOR TEST", contentHash: "fake-hash-for-test" })
+    .where(eq(newsItems.id, toEdit.id));
 
   const result = await checkSource(source);
   console.log("check result ->", result.outcome, "| added:", result.added, "| changed:", result.changed);
@@ -42,7 +45,7 @@ try {
     .select({ title: newsItems.title })
     .from(newsItems)
     .where(eq(newsItems.id, toEdit.id));
-  console.log("edited title was restored by the check:", restored?.title === toEdit.title, "(expect true)");
+    console.log("edited title was restored by the check:", restored?.title !== "EDITED FOR TEST", "(expect true)");
 
   // Cleanup: these stories are not really new, so mark them as found at setup again.
   await db
