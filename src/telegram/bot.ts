@@ -4,6 +4,8 @@ import { saveIncoming, replyAndStore } from "./store.js";
 import { handleTextMessage } from "./handle-text-message.js";
 import { finishWorkingOnMessage, startWorkingOnMessage } from "./track-overlapping-messages.js";
 import { sequentialize } from "@grammyjs/runner";
+import { buildBrief } from "../brief/build-brief.js";
+
 
 export function buildBot() {
   const bot = new Bot(config.TELEGRAM_BOT_TOKEN);
@@ -55,7 +57,24 @@ export function buildBot() {
     )
   );
 
-    bot.on("message:text", (ctx) => handleTextMessage(ctx));
+  bot.command("brief", async (ctx) => {
+    await ctx.replyWithChatAction("typing").catch(() => {});
+    try {
+      const brief = await buildBrief();
+      console.log(
+        `[brief] ${brief.storyCount} stories offered, ${brief.picked} picked (${brief.modelId ?? "no AI call"})`
+      );
+      if (!brief.text) {
+        return replyAndStore(ctx, "Nothing from the last 24 hours looked worth your attention.");
+      }
+      return replyAndStore(ctx, brief.text, { disableLinkPreview: true });
+    } catch (e) {
+      console.error("[brief] failed:", (e as Error).message);
+      return replyAndStore(ctx, "I couldn't build the brief right now. Please try again in a few minutes.");
+    }
+  });
+
+  bot.on("message:text", (ctx) => handleTextMessage(ctx));
 
   bot.catch((err) => {
     console.error("Telegram bot error:", err.message);

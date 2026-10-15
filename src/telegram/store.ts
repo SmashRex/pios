@@ -26,26 +26,29 @@ export async function saveIncoming(ctx: Context): Promise<boolean> {
 
 
 // Sends a reply and saves it, so later replies to it can be understood.
-// The reply quotes the original message only when it is late.
-export async function replyAndStore(ctx: Context, text: string) {
+// The reply quotes the original message only when messages overlapped.
+export async function replyAndStore(
+  ctx: Context,
+  text: string,
+  options: { disableLinkPreview?: boolean } = {}
+) {
   const incomingMessageId = ctx.message?.message_id;
   const chatId = ctx.chat?.id;
   const quote = Boolean(
     incomingMessageId && chatId && isOverlapped(chatId, incomingMessageId)
   );
 
-
-  const sent = await ctx.reply(
-    text,
-    quote && incomingMessageId
+  const sent = await ctx.reply(text, {
+    ...(options.disableLinkPreview ? { link_preview_options: { is_disabled: true } } : {}),
+    ...(quote && incomingMessageId
       ? {
           reply_parameters: {
             message_id: incomingMessageId,
             allow_sending_without_reply: true,
           },
         }
-      : undefined
-  );
+      : {}),
+  });
 
   await db
     .insert(telegramMessages)
