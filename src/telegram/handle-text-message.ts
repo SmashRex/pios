@@ -5,6 +5,7 @@ import { loadPrompt } from "../ai/load-prompt.js";
 import { findWhatAReplyRefersTo } from "./find-what-a-reply-refers-to.js";
 import { replyAndStore } from "./store.js";
 import { describeNow } from "../current-date-and-time.js";
+import { handleBriefReply } from "./handle-brief-reply.js";
 
 // Features that do not exist yet. The bot says so instead of guessing.
 const NOT_BUILT_YET: Partial<Record<MessageLabel["intent"], string>> = {
@@ -20,7 +21,11 @@ export async function handleTextMessage(ctx: Context) {
   const repliedToId = message.reply_to_message?.message_id;
   const found = repliedToId ? await findWhatAReplyRefersTo(ctx.chat.id, repliedToId) : null;
   const repliedText = found?.repliedMessageText ?? message.reply_to_message?.text ?? null;
-
+    // A reply to a brief: "link for 2" and "what is the second one about" use the stored items.
+  if (repliedToId && found?.entity?.entityType === "brief") {
+    const handled = await handleBriefReply(ctx, found.entity.entityId, message.text);
+    if (handled) return;
+  }
   await ctx.replyWithChatAction("typing").catch(() => {});
 
   try {
