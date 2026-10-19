@@ -36,6 +36,13 @@
       "when": 1791965878687,
       "tag": "0004_free_gateway",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1792071870677,
+      "tag": "0005_condemned_network",
+      "breakpoints": true
     }
   ]
 }

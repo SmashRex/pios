@@ -1,6 +1,6 @@
-import { and, desc, eq, gte, lte } from "drizzle-orm";
+import { and, desc, eq, gte, lte, notExists, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { newsItems, newsSources } from "../db/schema.js";
+import { briefItems, newsItems, newsSources } from "../db/schema.js";
 
 export type BriefCandidate = {
   id: string;
@@ -14,6 +14,7 @@ export type BriefCandidate = {
 
 // Stories published in the last N hours, official sources first, then newest.
 // Stories without a publish date are left out, because we cannot say when they appeared.
+// Stories that already appeared in an earlier brief are left out too.
 export async function findStoriesForBrief(
   options: { hours?: number; now?: Date } = {}
 ): Promise<BriefCandidate[]> {
@@ -38,7 +39,13 @@ export async function findStoriesForBrief(
       and(
         eq(newsSources.enabled, true),
         gte(newsItems.publishedAt, since),
-        lte(newsItems.publishedAt, tolerance)
+        lte(newsItems.publishedAt, tolerance),
+        notExists(
+          db
+            .select({ one: sql`1` })
+            .from(briefItems)
+            .where(eq(briefItems.newsItemId, newsItems.id))
+        )
       )
     )
     .orderBy(newsSources.trustTier, desc(newsItems.publishedAt));

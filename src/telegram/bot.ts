@@ -4,8 +4,8 @@ import { saveIncoming, replyAndStore } from "./store.js";
 import { handleTextMessage } from "./handle-text-message.js";
 import { finishWorkingOnMessage, startWorkingOnMessage } from "./track-overlapping-messages.js";
 import { sequentialize } from "@grammyjs/runner";
-import { buildBrief } from "../brief/build-brief.js";
-
+import { getBrief } from "../brief/get-brief.js";
+import { linkMessageToEntity } from "./message-entity-links.js";
 
 export function buildBot() {
   const bot = new Bot(config.TELEGRAM_BOT_TOKEN);
@@ -59,15 +59,29 @@ export function buildBot() {
 
   bot.command("brief", async (ctx) => {
     await ctx.replyWithChatAction("typing").catch(() => {});
+
+    // "/brief" covers the last 24 hours. "/brief 120" covers the last 120 hours (1 to 168).
+    const requested = Number.parseInt(String(ctx.match ?? ""), 10);
+    const hours = Number.isInteger(requested) && requested >= 1 && requested <= 168 ? requested : 24;
+
     try {
-      const brief = await buildBrief();
-      console.log(
-        `[brief] ${brief.storyCount} stories offered, ${brief.picked} picked (${brief.modelId ?? "no AI call"})`
-      );
+      const brief = await getBrief({ hours });
+      console.log(`[brief] ${brief.note}`);
+
       if (!brief.text) {
-        return replyAndStore(ctx, "Nothing from the last 24 hours looked worth your attention.");
+        return replyAndStore(ctx, `Nothing from the last ${hours} hours looked worth your attention.`);
       }
-      return replyAndStore(ctx, brief.text, { disableLinkPreview: true });
+
+      const sent = await replyAndStore(ctx, brief.text, { disableLinkPreview: true });
+      if (brief.briefId) {
+        await linkMessageToEntity({
+          chatId: sent.chat.id,
+          messageId: sent.message_id,
+          entityType: "brief",
+          entityId: brief.briefId,
+        });
+      }
+      return sent;
     } catch (e) {
       console.error("[brief] failed:", (e as Error).message);
       return replyAndStore(ctx, "I couldn't build the brief right now. Please try again in a few minutes.");

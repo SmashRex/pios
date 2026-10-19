@@ -94,3 +94,32 @@ export const newsItems = pgTable("news_items", {
   firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
   lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const briefs = pgTable("briefs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  kind: text("kind").notNull().default("daily"),
+  messageText: text("message_text").notNull(),
+  storiesOffered: integer("stories_offered").notNull(),
+  modelId: text("model_id"),
+  promptVersion: integer("prompt_version"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const briefItems = pgTable(
+  "brief_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    briefId: uuid("brief_id")
+      .notNull()
+      .references(() => briefs.id, { onDelete: "cascade" }),
+    position: integer("position").notNull(), // 1, 2, 3... as shown in the message
+    newsItemId: uuid("news_item_id").references(() => newsItems.id, { onDelete: "set null" }),
+    // Copies of the story's details, so the brief still makes sense after old stories are cleaned up.
+    title: text("title").notNull(),
+    source: text("source").notNull(),
+    url: text("url").notNull(),
+    publishedAt: timestamp("published_at", { withTimezone: true }),
+    why: text("why").notNull(), // the AI's analysis sentence
+  },
+  (t) => [unique("brief_items_brief_position_unique").on(t.briefId, t.position)]
+);
