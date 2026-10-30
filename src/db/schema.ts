@@ -119,7 +119,9 @@ export const briefItems = pgTable(
     source: text("source").notNull(),
     url: text("url").notNull(),
     publishedAt: timestamp("published_at", { withTimezone: true }),
-    why: text("why").notNull(), // the AI's analysis sentence
+    why: text("why"), // the AI's opinion sentence, only on older briefs
+    category: text("category"), // AI, Tech, Nigeria... on newer briefs
+    line: text("line"), // one-line summary written by the bot from the title and short summary
   },
   (t) => [unique("brief_items_brief_position_unique").on(t.briefId, t.position)]
 );

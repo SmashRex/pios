@@ -38,7 +38,7 @@ export async function getBrief(
     return { text: null, briefId: null, note: "no stories to choose from" };
   }
 
-  const built = await buildBrief(stories, now);
+  const built = await buildBrief(stories, now, hours);
   const briefId = await saveBrief({
     messageText: built.text ?? "",
     storiesOffered: built.storyCount,

@@ -26,7 +26,7 @@ export async function explainBriefItem(item: BriefItemDetails) {
     trust: item.trustTier ? (TRUST_LABELS[item.trustTier] ?? "unrated source") : "unrated source",
     published: item.publishedAt ? formatOwnerDateTime(item.publishedAt) : "unknown",
     summary: item.summary ? clean(item.summary) : "none",
-    why: clean(item.why),
+    why: item.why ? clean(item.why) : "none",
     page_text: pageText,
   });
 

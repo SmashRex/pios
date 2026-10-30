@@ -1,18 +1,25 @@
 import { z } from "zod";
 import { askAiForValidJson } from "../ai/ask-ai-for-valid-json.js";
 import { loadPrompt } from "../ai/load-prompt.js";
+import { BRIEF_CATEGORIES, type BriefCategory } from "./brief-categories.js";
 import type { BriefCandidate } from "./find-stories-for-brief.js";
 import { OWNER_INTERESTS } from "./owner-interests.js";
 
-export const MAX_STORIES_IN_BRIEF = 5;
+export const MAX_STORIES_IN_BRIEF = 7;
 
 const picksSchema = z.object({
   picks: z
-    .array(z.object({ id: z.number().int().min(1), why: z.string().min(1).max(250) }))
+    .array(
+      z.object({
+        id: z.number().int().min(1),
+        category: z.enum(BRIEF_CATEGORIES),
+        line: z.string().min(1).max(200),
+      })
+    )
     .max(MAX_STORIES_IN_BRIEF),
 });
 
-export type StoryPick = { id: number; why: string };
+export type StoryPick = { id: number; category: BriefCategory; line: string };
 
 // Checks the AI's answer. Returns null if it is invalid, or an empty list if it picked nothing.
 export function parseStoryPicks(text: string, storyCount: number): StoryPick[] | null {
@@ -71,7 +78,7 @@ export async function chooseStoriesForBrief(stories: BriefCandidate[]) {
 
   const picks = value.flatMap((p) => {
     const story = stories[p.id - 1];
-    return story ? [{ story, why: p.why }] : [];
+    return story ? [{ story, category: p.category, line: p.line }] : [];
   });
 
   return { picks, modelId, promptVersion: prompt.version, tier };

@@ -25,7 +25,8 @@ try {
         position: briefItems.position,
         source: briefItems.source,
         title: sql<string>`left(${briefItems.title}, 45)`,
-        why: sql<string>`left(${briefItems.why}, 45)`,
+        category: briefItems.category,
+        line: sql<string>`left(${briefItems.line}, 60)`,
       })
       .from(briefItems)
       .where(eq(briefItems.briefId, latest.id))

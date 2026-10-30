@@ -16,7 +16,7 @@ try {
     storiesOffered: before.length,
     modelId: "test-model",
     promptVersion: 0,
-    picks: [{ story: first, why: "test reason" }],
+    picks: [{ story: first, category: "AI", line: "test line" }],
   });
   createdIds.push(briefId);
 
@@ -27,7 +27,7 @@ try {
   const items = await db.select().from(briefItems).where(eq(briefItems.briefId, briefId));
   console.log(
     "3) item saved with a copy of the story ->",
-    items.length === 1 && items[0]?.position === 1 && items[0]?.title === first.title && items[0]?.url === first.url,
+    items.length === 1 && items[0]?.position === 1 && items[0]?.title === first.title && items[0]?.url === first.url && items[0]?.category === "AI" && items[0]?.line === "test line",  
     "(expect true)"
   );
 

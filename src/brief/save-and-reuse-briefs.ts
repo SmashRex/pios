@@ -55,7 +55,8 @@ export async function saveBrief(params: {
           source: pick.story.source,
           url: pick.story.url,
           publishedAt: pick.story.publishedAt,
-          why: pick.why,
+          category: pick.category,
+          line: pick.line,
         }))
       );
     }

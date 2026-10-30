@@ -1,33 +1,43 @@
-import { formatOwnerDate, formatOwnerDateTime } from "../current-date-and-time.js";
+import { formatOwnerDate } from "../current-date-and-time.js";
+import type { BriefCategory } from "./brief-categories.js";
 import type { BriefCandidate } from "./find-stories-for-brief.js";
 
-export type BriefPick = { story: BriefCandidate; why: string };
+export type BriefPick = { story: BriefCandidate; category: BriefCategory; line: string };
 
-const TRUST_LABELS: Record<number, string> = {
-  1: "official source",
-  2: "reputable press",
-  3: "community source",
+// Change an emoji here and every future brief uses it.
+export const CATEGORY_EMOJI: Record<BriefCategory, string> = {
+  AI: "🤖",
+  Tech: "💻",
+  Security: "🔐",
+  Quantum: "⚛️",
+  Nigeria: "🇳🇬",
+  Africa: "🌍",
+  World: "🌐",
+  Science: "🔬",
+  Opportunities: "🎯",
 };
 
-// Builds the brief as plain text. Returns null when nothing was picked.
-export function formatBriefMessage(picks: BriefPick[], now: Date = new Date()): string | null {
+// Builds the brief as plain text, one numbered line per story and no links.
+// Returns null when nothing was picked.
+export function formatBriefMessage(
+  picks: BriefPick[],
+  now: Date = new Date(),
+  hours: number = 24
+): string | null {
   if (picks.length === 0) return null;
 
-  const lines = [`Morning brief for ${formatOwnerDate(now)}`, ""];
+  const title =
+    hours === 24
+      ? `Morning brief for ${formatOwnerDate(now)}`
+      : `Brief for ${formatOwnerDate(now)} (last ${hours} hours)`;
 
+  const lines = [title, ""];
   picks.forEach((pick, index) => {
-    const { story } = pick;
-    lines.push(`${index + 1}. ${story.title}`);
-    lines.push(
-      `Source: ${story.source} (${TRUST_LABELS[story.trustTier] ?? "unrated source"}), published ${formatOwnerDateTime(story.publishedAt)}`
-    );
-    lines.push(story.url);
-    lines.push(`Why it may matter to you: ${pick.why}`);
-    lines.push("");
+    lines.push(`${index + 1}. ${CATEGORY_EMOJI[pick.category]} ${pick.category}: ${pick.line}`);
   });
-
   lines.push(
-    "Titles, sources, dates and links come from the feeds. \"Why it may matter\" is the AI's analysis, not a fact from the story."
+    "",
+    "Each line summarizes the story's title and short summary from its feed. Reply “link for 2” or “explain 3” to any number."
   );
 
   return lines.join("\n").slice(0, 4000);

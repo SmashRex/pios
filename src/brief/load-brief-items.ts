@@ -3,7 +3,7 @@ import { db } from "../db/client.js";
 import { briefItems, newsItems, newsSources } from "../db/schema.js";
 
 // The stored items of one brief, in order. The summary and trust level come from the
-// original story, if it still exists.
+// original story, if it still exists. Older briefs have "why"; newer ones have "category" and "line".
 export async function loadBriefItems(briefId: string) {
   return db
     .select({
@@ -13,6 +13,8 @@ export async function loadBriefItems(briefId: string) {
       url: briefItems.url,
       publishedAt: briefItems.publishedAt,
       why: briefItems.why,
+      category: briefItems.category,
+      line: briefItems.line,
       summary: newsItems.summary,
       trustTier: newsSources.trustTier,
     })
