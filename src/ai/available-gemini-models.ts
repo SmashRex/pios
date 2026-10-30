@@ -13,19 +13,15 @@ export const GEMINI_MODELS: GeminiModel[] = [
   { id: "gemini-3.5-flash-lite", tier: "routine", requestsPerMinute: 15, requestsPerDay: 500 },
   { id: "gemini-3.1-flash-lite", tier: "routine", requestsPerMinute: 15, requestsPerDay: 500 },
   { id: "gemini-3.8-flash", tier: "heavy", requestsPerMinute: 5, requestsPerDay: 20 },
-  { id: "gemini-3.7-flash", tier: "heavy", requestsPerMinute: 5, requestsPerDay: 20 },
   { id: "gemini-3.6-flash", tier: "heavy", requestsPerMinute: 5, requestsPerDay: 20 },
-  { id: "gemini-2.5-flash", tier: "heavy", requestsPerMinute: 5, requestsPerDay: 20 },
 ];
 
 const MODEL_ORDER: Record<ModelTier, string[]> = {
   routine: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
   // Heavy work falls back to the Lite models when all heavy models are used up.
   heavy: [
-    "gemini-3.8-flash",
-    "gemini-3.7-flash",
     "gemini-3.6-flash",
-    "gemini-2.5-flash",
+    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
   ],

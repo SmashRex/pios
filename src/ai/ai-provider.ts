@@ -1,10 +1,11 @@
-import type { ModelTier } from "./available-gemini-models.js";
+﻿import type { ModelTier } from "./available-gemini-models.js";
 
 export type AiRequest = {
   tier: ModelTier;
   prompt: string;
   systemInstruction?: string;
   expectJson?: boolean;
+  timeoutMs?: number;
 };
 
 export type ProviderReply = {

@@ -31,7 +31,7 @@ export async function explainBriefItem(item: BriefItemDetails) {
   });
 
   const answer = await askAiWithFallback({
-    tier: "routine",
+    tier: page.ok ? "heavy" : "routine",
     prompt: task.text,
     systemInstruction: system.text,
   });

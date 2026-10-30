@@ -40,11 +40,12 @@ export const geminiProvider: AiProvider = {
                 ? { systemInstruction: { parts: [{ text: request.systemInstruction }] } }
                 : {}),
             }),
-            signal: AbortSignal.timeout(30_000),
+            signal: AbortSignal.timeout(request.timeoutMs ?? 30_000),
           }
         );
       } catch (err) {
-        lastProblem = `${modelId}: network error or timeout (${(err as Error).message})`;
+        const cause = (err as { cause?: { code?: string; message?: string } }).cause;
+        lastProblem = `${modelId}: network error or timeout (${(err as Error).message}${cause ? `: ${cause.code ?? cause.message}` : ""})`;
         if (attempt === 1) {
           await sleep(1500);
           continue;
