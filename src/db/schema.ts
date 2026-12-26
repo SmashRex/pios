@@ -239,3 +239,63 @@ export const documents = pgTable(
   },
   (t) => [index("documents_created_at_idx").on(t.createdAt)]
 );
+
+export type ActiveStoryContext = {
+  briefId: string | null;
+  position: number | null;
+  newsItemId: string | null;
+  title: string;
+  source: string;
+  url: string;
+  publishedAt: string | null;
+  summary: string | null;
+  why: string | null;
+  trustTier: number | null;
+  pageText: string | null;
+  pageReadOk: boolean;
+  pageNote: string | null;
+  updatedAt: string;
+};
+
+export type TopicListItemContext = {
+  position: number;
+  newsItemId: string;
+  title: string;
+  source: string;
+  url: string;
+  publishedAt: string | null;
+  summary: string | null;
+  trustTier: number | null;
+};
+
+export type PendingActionContext =
+  | {
+      kind: "confirm_delete_document";
+      documentId: string;
+      filename: string;
+      createdAt: string;
+    }
+  | {
+      kind: "confirm_create_watch";
+      name: string;
+      keywords: string[];
+      createdAt: string;
+    }
+  | {
+      kind: "clarify_story_reference";
+      action: "explain" | "link" | "continue";
+      options: { label: string; briefId: string | null; story: ActiveStoryContext }[];
+      createdAt: string;
+    };
+
+export const conversationContexts = pgTable("conversation_contexts", {
+  chatId: bigint("chat_id", { mode: "number" }).primaryKey(),
+  lastBriefId: uuid("last_brief_id").references(() => briefs.id, { onDelete: "set null" }),
+  lastBriefAt: timestamp("last_brief_at", { withTimezone: true }),
+  lastTopicList: jsonb("last_topic_list").$type<TopicListItemContext[] | null>(),
+  lastTopicQuery: text("last_topic_query"),
+  lastTopicListAt: timestamp("last_topic_list_at", { withTimezone: true }),
+  activeStory: jsonb("active_story").$type<ActiveStoryContext | null>(),
+  pendingAction: jsonb("pending_action").$type<PendingActionContext | null>(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
