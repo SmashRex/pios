@@ -50,6 +50,20 @@
       "when": 1793344267637,
       "tag": "0006_youthful_professor_monster",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798246223445,
+      "tag": "0007_complex_miek",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798261610384,
+      "tag": "0008_special_lucky_pierre",
+      "breakpoints": true
     }
   ]
 }

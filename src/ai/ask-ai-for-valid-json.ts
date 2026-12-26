@@ -1,3 +1,4 @@
+import type { AiTask } from "./ai-provider.js";
 import type { ModelTier } from "./available-gemini-models.js";
 import { AllModelsUnavailableError, askAiWithFallback } from "./ask-ai-with-fallback.js";
 
@@ -6,6 +7,7 @@ import { AllModelsUnavailableError, askAiWithFallback } from "./ask-ai-with-fall
 export async function askAiForValidJson<T>(params: {
   prompt: string;
   parse: (text: string) => T | null;
+  task?: AiTask;
   tiers?: ModelTier[]; // which tiers to try, in order
 }) {
   const tiers: ModelTier[] = params.tiers ?? ["routine", "heavy"];
@@ -13,7 +15,12 @@ export async function askAiForValidJson<T>(params: {
   for (const tier of tiers) {
     let answer: Awaited<ReturnType<typeof askAiWithFallback>>;
     try {
-      answer = await askAiWithFallback({ tier, prompt: params.prompt, expectJson: true });
+      answer = await askAiWithFallback({
+        tier,
+        task: params.task ?? "structured_extraction",
+        prompt: params.prompt,
+        expectJson: true,
+      });
     } catch (e) {
       if (e instanceof AllModelsUnavailableError) {
         console.warn(`[ai] ${tier} models unavailable, trying the next tier`);

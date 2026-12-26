@@ -1,7 +1,17 @@
 ﻿import type { ModelTier } from "./available-gemini-models.js";
 
+export type AiTask =
+  | "classification"
+  | "conversation"
+  | "brief_selection"
+  | "article_explanation"
+  | "document_analysis"
+  | "research_synthesis"
+  | "structured_extraction";
+
 export type AiRequest = {
   tier: ModelTier;
+  task?: AiTask;
   prompt: string;
   systemInstruction?: string;
   expectJson?: boolean;

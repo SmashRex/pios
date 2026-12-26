@@ -72,6 +72,7 @@ export async function chooseStoriesForBrief(stories: BriefCandidate[]) {
 
   const { value, modelId, tier } = await askAiForValidJson({
     prompt: prompt.text,
+    task: "brief_selection",
     parse: (text) => parseStoryPicks(text, stories.length),
     tiers: ["heavy", "routine"],
   });

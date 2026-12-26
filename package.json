@@ -9,6 +9,8 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
+    "test": "tsx scripts/test-ai-task-routing.ts && tsx scripts/test-document-processing.ts && tsx scripts/test-topic-matching.ts && tsx scripts/test-telegram-command-routing.ts && tsx scripts/test-safe-http-fetch.ts",
+    "test:db": "tsx scripts/test-scheduler-persistence.ts && tsx scripts/test-document-storage.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "typecheck:scripts": "tsc --noEmit -p scripts/tsconfig.json"
@@ -23,13 +25,18 @@
     "fast-xml-parser": "^5.11.2",
     "fastify": "^5.12.5",
     "grammy": "^1.46.0",
+    "ipaddr.js": "^2.5.0",
+    "mammoth": "^1.13.1",
+    "pdfjs-dist": "^4.10.38",
     "pg": "^8.23.1",
+    "undici": "^7.30.1",
     "zod": "^4.6.5"
   },
   "devDependencies": {
     "@types/node": "^26.6.4",
     "@types/pg": "^8.23.1",
     "drizzle-kit": "^0.31.11",
+    "jszip": "^3.10.2",
     "pino-pretty": "^13.2.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"

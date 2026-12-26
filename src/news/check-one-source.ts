@@ -3,11 +3,11 @@ import { sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { newsItems, newsSources } from "../db/schema.js";
 import { makeContentFingerprint } from "./feed-item-cleanup.js";
+import { fetchFeed } from "./fetch-feed.js";
 import { parseFeed, type FeedItem } from "./parse-feed.js";
+import { SafeFetchError, type SafeFetchTextResponse } from "./safe-http-fetch.js";
 
 export const MAX_ITEMS_PER_CHECK = 50;
-const USER_AGENT = "PersonalIntelligenceOS/0.1 (personal research project)";
-const MAX_FEED_CHARACTERS = 8_000_000;
 
 type Source = typeof newsSources.$inferSelect;
 
@@ -50,22 +50,16 @@ export async function checkSource(source: Source): Promise<CheckResult> {
     return { ...base, outcome: "failed", note };
   };
 
-  let res: Response;
+  let res: SafeFetchTextResponse;
   try {
-    const headers: Record<string, string> = {
-      "user-agent": USER_AGENT,
-      accept: "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
-    };
-    if (source.etag) headers["if-none-match"] = source.etag;
-    if (source.lastModified) headers["if-modified-since"] = source.lastModified;
-
-    res = await fetch(source.feedUrl, {
-      headers,
-      signal: AbortSignal.timeout(20_000),
-      redirect: "follow",
+    res = await fetchFeed(source.feedUrl, {
+      etag: source.etag,
+      lastModified: source.lastModified,
     });
   } catch (e) {
-    return fail(`network error: ${(e as Error).message}`);
+    return fail(
+      `network error: ${e instanceof SafeFetchError ? e.message : "request failed"}`
+    );
   }
 
   const now = new Date();
@@ -78,13 +72,11 @@ export async function checkSource(source: Source): Promise<CheckResult> {
     return { ...base, outcome: "not_modified", note: "feed unchanged" };
   }
 
-  if (!res.ok) return fail(`HTTP ${res.status}`);
+  if (res.status < 200 || res.status >= 300) return fail(`HTTP ${res.status}`);
 
   let items: FeedItem[];
   try {
-    const body = await res.text();
-    if (body.length > MAX_FEED_CHARACTERS) throw new Error("feed is too large");
-    items = newestItems(parseFeed(body));
+    items = newestItems(parseFeed(res.body));
   } catch (e) {
     return fail(`could not read feed: ${(e as Error).message}`);
   }

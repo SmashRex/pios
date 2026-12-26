@@ -1,3 +1,5 @@
+import type { AiTask } from "./ai-provider.js";
+
 export type ModelTier = "routine" | "heavy";
 
 export type GeminiModel = {
@@ -27,9 +29,52 @@ const MODEL_ORDER: Record<ModelTier, string[]> = {
   ],
 };
 
+const TASK_MODEL_PREFERENCES: Record<AiTask, Record<ModelTier, string[]>> = {
+  classification: {
+    routine: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    heavy: ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+  },
+  conversation: {
+    routine: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    heavy: ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+  },
+  brief_selection: {
+    routine: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    heavy: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+  },
+  article_explanation: {
+    routine: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    heavy: ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+  },
+  document_analysis: {
+    routine: [],
+    heavy: ["gemini-3.8-flash", "gemini-3.6-flash"],
+  },
+  research_synthesis: {
+    routine: [],
+    heavy: ["gemini-3.8-flash", "gemini-3.6-flash"],
+  },
+  structured_extraction: {
+    routine: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    heavy: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+  },
+};
+
 // The models to try for a job, best first.
-export function getModelsToTry(tier: ModelTier): GeminiModel[] {
-  return MODEL_ORDER[tier].map((id) => {
+export function getModelsToTry(
+  tier: ModelTier,
+  task?: AiTask
+): GeminiModel[] {
+  const tierOrder = MODEL_ORDER[tier];
+  const preferredOrder = task
+    ? TASK_MODEL_PREFERENCES[task][tier].filter((id) => tierOrder.includes(id))
+    : tierOrder;
+  if (task && preferredOrder.length === 0) return [];
+  const taskHasStrictModels = task === "document_analysis" || task === "research_synthesis";
+  const orderedIds = task && !taskHasStrictModels
+    ? [...preferredOrder, ...tierOrder.filter((id) => !preferredOrder.includes(id))]
+    : preferredOrder;
+  return orderedIds.map((id) => {
     const model = GEMINI_MODELS.find((m) => m.id === id);
     if (!model) throw new Error(`Model ${id} is not in GEMINI_MODELS`);
     return model;

@@ -57,6 +57,7 @@ export async function handleTextMessage(ctx: Context) {
 
     const answer = await askAiWithFallback({
       tier,
+      task: "conversation",
       prompt: task.text,
       systemInstruction: system.text,
     });

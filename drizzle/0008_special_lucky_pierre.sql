@@ -1,0 +1,1 @@
+ALTER TABLE "scheduler_job_runs" DROP CONSTRAINT "scheduler_job_runs_job_attempt_unique";

@@ -13,12 +13,35 @@ const envSchema = z.object({
   LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "info", "debug", "trace"])
     .default("info"),
-    DATABASE_URL: z.string().startsWith("postgres"),
-    TELEGRAM_BOT_TOKEN: z.string().min(1),
-    TELEGRAM_OWNER_CHAT_ID: z.coerce.number().int(),
-    TELEGRAM_WEBHOOK_SECRET: z.string().min(16),
-    TELEGRAM_MODE: z.enum(["polling", "webhook"]).default("polling"),
-    GEMINI_API_KEY: z.string().min(1),
+  DATABASE_URL: z.string().startsWith("postgres"),
+  TELEGRAM_BOT_TOKEN: z.string().min(1),
+  TELEGRAM_OWNER_CHAT_ID: z.coerce.number().int(),
+  TELEGRAM_WEBHOOK_SECRET: z.string().min(16),
+  TELEGRAM_MODE: z.enum(["polling", "webhook"]).default("polling"),
+  GEMINI_API_KEY: z.string().min(1),
+  DAILY_BRIEF_LOCAL_TIME: z
+    .string()
+    .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
+    .default("08:00"),
+  OWNER_TIME_ZONE: z.string().min(1).default("Africa/Lagos"),
+  NEWS_COLLECTION_INTERVAL_SECONDS: z.coerce.number().int().min(10).default(60),
+  SCHEDULER_POLL_INTERVAL_MS: z.coerce.number().int().min(250).default(5_000),
+  DOCUMENTS_ENABLED: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
+  RESEND_API_KEY: z.string().min(1).optional(),
+  RESEND_FROM: z.string().min(1).optional(),
+  RESEND_TO: z.string().email().optional(),
+}).superRefine((values, context) => {
+  const emailSettings = [values.RESEND_API_KEY, values.RESEND_FROM, values.RESEND_TO];
+  if (emailSettings.some(Boolean) && !emailSettings.every(Boolean)) {
+    context.addIssue({
+      code: "custom",
+      message: "RESEND_API_KEY, RESEND_FROM and RESEND_TO must be configured together",
+      path: ["RESEND_API_KEY"],
+    });
+  }
 });
 
 const parsed = envSchema.safeParse(process.env);

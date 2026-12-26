@@ -1,4 +1,15 @@
-import { pgTable, uuid, text, bigint, timestamp, unique, integer, boolean } from "drizzle-orm/pg-core";
+import {
+  pgTable,
+  uuid,
+  text,
+  bigint,
+  timestamp,
+  unique,
+  integer,
+  boolean,
+  jsonb,
+  index,
+} from "drizzle-orm/pg-core";
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -124,4 +135,107 @@ export const briefItems = pgTable(
     line: text("line"), // one-line summary written by the bot from the title and short summary
   },
   (t) => [unique("brief_items_brief_position_unique").on(t.briefId, t.position)]
+);
+
+export const schedulerJobs = pgTable(
+  "scheduler_jobs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    kind: text("kind").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
+    status: text("status").notNull().default("pending"),
+    runAt: timestamp("run_at", { withTimezone: true }).notNull(),
+    scheduleType: text("schedule_type").notNull().default("once"),
+    intervalSeconds: integer("interval_seconds"),
+    localTime: text("local_time"),
+    timeZone: text("time_zone"),
+    attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(5),
+    leaseOwner: text("lease_owner"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [index("scheduler_jobs_due_idx").on(t.status, t.runAt, t.leaseExpiresAt)]
+);
+
+export const schedulerJobRuns = pgTable(
+  "scheduler_job_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    jobId: uuid("job_id")
+      .notNull()
+      .references(() => schedulerJobs.id, { onDelete: "cascade" }),
+    attempt: integer("attempt").notNull(),
+    workerId: text("worker_id").notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    outcome: text("outcome").notNull().default("running"),
+    error: text("error"),
+  }
+);
+
+export const scheduledDeliveries = pgTable(
+  "scheduled_deliveries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    jobId: uuid("job_id")
+      .notNull()
+      .references(() => schedulerJobs.id, { onDelete: "cascade" }),
+    channel: text("channel").notNull(),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    status: text("status").notNull().default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+    lastError: text("last_error"),
+  }
+);
+
+export const topicWatchers = pgTable("topic_watchers", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull().unique(),
+  keywords: text("keywords").array().notNull(),
+  enabled: boolean("enabled").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const topicWatcherMatches = pgTable(
+  "topic_watcher_matches",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    watcherId: uuid("watcher_id")
+      .notNull()
+      .references(() => topicWatchers.id, { onDelete: "cascade" }),
+    newsItemId: uuid("news_item_id")
+      .notNull()
+      .references(() => newsItems.id, { onDelete: "cascade" }),
+    matchedKeywords: text("matched_keywords").array().notNull(),
+    status: text("status").notNull().default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+    lastError: text("last_error"),
+  },
+  (t) => [
+    unique("topic_watcher_matches_watcher_story_unique").on(t.watcherId, t.newsItemId),
+    index("topic_watcher_matches_pending_idx").on(t.status, t.createdAt),
+  ]
+);
+
+export const documents = pgTable(
+  "documents",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    filename: text("filename").notNull(),
+    mediaType: text("media_type").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    sha256: text("sha256").notNull().unique(),
+    extractedText: text("extracted_text").notNull(),
+    pageCount: integer("page_count"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("documents_created_at_idx").on(t.createdAt)]
 );

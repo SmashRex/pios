@@ -41,7 +41,7 @@ export async function askAiWithFallback(
   options: Options = {}
 ): Promise<AiAnswer> {
   const provider = options.provider ?? geminiProvider;
-  const candidates = options.models ?? getModelsToTry(request.tier);
+  const candidates = options.models ?? getModelsToTry(request.tier, request.task);
 
   const usage = await readUsageSafely();
   const available = filterModelsWithRoom(candidates, usage);

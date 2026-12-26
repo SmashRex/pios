@@ -55,6 +55,7 @@ export async function classifyUserMessage(input: {
     try {
       answer = await askAiWithFallback({
         tier,
+        task: "classification",
         prompt: prompt.text,
         expectJson: true,
       });
