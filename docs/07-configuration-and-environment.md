@@ -9,10 +9,10 @@
 | `LOG_LEVEL` | No | Pino level; default `info` | Logging verbosity. |
 | `DATABASE_URL` | Yes | Must start with `postgres` | PostgreSQL connection string. |
 | `TELEGRAM_BOT_TOKEN` | Yes | Non-empty | Grammy bot authentication. |
-| `TELEGRAM_OWNER_CHAT_ID` | Yes | Coerced integer | Exact chat ID allowed through bot middleware. |
+| `TELEGRAM_OWNER_CHAT_ID1` | Yes | Coerced integer | Exact chat ID allowed through bot middleware. |
 | `TELEGRAM_WEBHOOK_SECRET` | Yes | At least 16 characters | Telegram webhook secret-token check. |
 | `TELEGRAM_MODE` | No | `polling` or `webhook`; default `polling` | Selects polling runner or webhook route. |
-| `GEMINI_API_KEY` | Yes | Non-empty | Gemini REST API key. |
+| `GEMINI_API_KEY1` | Yes | Non-empty | Gemini REST API key. |
 | `DAILY_BRIEF_LOCAL_TIME` | No | `HH:mm`; default `08:00` | Daily brief wall-clock time in `OWNER_TIME_ZONE`. |
 | `OWNER_TIME_ZONE` | No | IANA timezone; default `Africa/Lagos` | Interprets daily recurrence; execution instants are persisted in UTC. |
 | `NEWS_COLLECTION_INTERVAL_SECONDS` | No | Integer >= 10; default `60` | Scheduler poll recurrence; source intervals/backoff still decide which feeds are due. |

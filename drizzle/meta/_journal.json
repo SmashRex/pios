@@ -64,6 +64,48 @@
       "when": 1798261610384,
       "tag": "0008_special_lucky_pierre",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798273568000,
+      "tag": "0009_conversational_context_and_playbooks",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798300000000,
+      "tag": "0010_telegram_message_contexts",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798350000000,
+      "tag": "0011_conversation_style_preferences",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798400000000,
+      "tag": "0012_email_intelligence",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798450000000,
+      "tag": "0013_layer11_reminders_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1798500000000,
+      "tag": "0014_acquisition_expansion",
+      "breakpoints": true
     }
   ]
 }

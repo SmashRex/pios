@@ -28,16 +28,17 @@ export function formatBriefMessage(
 
   const title =
     hours === 24
-      ? `Morning brief for ${formatOwnerDate(now)}`
-      : `Brief for ${formatOwnerDate(now)} (last ${hours} hours)`;
+      ? `**🌍 Morning Brief · ${formatOwnerDate(now)}**`
+      : `**🌍 News Brief · ${formatOwnerDate(now)} (last ${hours} hours)**`;
 
   const lines = [title, ""];
   picks.forEach((pick, index) => {
-    lines.push(`${index + 1}. ${CATEGORY_EMOJI[pick.category]} ${pick.category}: ${pick.line}`);
+    lines.push(`${index + 1}. ${CATEGORY_EMOJI[pick.category]} **${pick.category}:** ${pick.line}`);
   });
   lines.push(
     "",
-    "Each line summarizes the story's title and short summary from its feed. Reply “link for 2” or “explain 3” to any number."
+    "Each line summarizes the story's title and short summary from its stored feed.",
+    "💡 Reply with a number (e.g. \"explain 3\") or ask for its link (e.g. \"link for 2\")."
   );
 
   return lines.join("\n").slice(0, 4000);

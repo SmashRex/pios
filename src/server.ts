@@ -2,7 +2,13 @@ import Fastify from "fastify";
 import { sql } from "drizzle-orm";
 import { webhookCallback } from "grammy";
 import type { Bot } from "grammy";
-import { config } from "./config.js";
+import {
+  config,
+  isDatabaseConfigured,
+  isEmailConfigured,
+  isGeminiConfigured,
+  isTelegramConfigured,
+} from "./config.js";
 import { db } from "./db/client.js";
 
 export function buildServer(bot: Bot) {
@@ -13,11 +19,32 @@ export function buildServer(bot: Bot) {
         : { level: config.LOG_LEVEL },
   });
 
+  app.get("/", async () => {
+    return {
+      service: "Personal Intelligence OS",
+      status: "ok",
+      uptime: process.uptime(),
+      telegramMode: config.TELEGRAM_MODE,
+      integrations: {
+        database: isDatabaseConfigured ? "configured" : "mocked",
+        telegram: isTelegramConfigured ? "configured" : "not_configured",
+        gemini: isGeminiConfigured ? "configured" : "not_configured",
+        email: isEmailConfigured ? "configured" : "not_configured",
+      },
+    };
+  });
+
   app.get("/health", async () => {
     return { status: "ok", uptime: process.uptime() };
   });
 
   app.get("/health/db", async (request, reply) => {
+    if (!isDatabaseConfigured) {
+      return {
+        status: "mocked",
+        message: "DATABASE_URL is not configured; using in-memory mock database",
+      };
+    }
     const started = Date.now();
     try {
       const result = await db.execute(sql`select now() as db_time`);
@@ -38,7 +65,7 @@ export function buildServer(bot: Bot) {
   });
 
    // Telegram delivers updates here in production.
-  if (config.TELEGRAM_MODE === "webhook") {
+  if (config.TELEGRAM_MODE === "webhook" && isTelegramConfigured && config.TELEGRAM_WEBHOOK_SECRET) {
     app.post(
       "/webhooks/telegram",
       webhookCallback(bot, "fastify", {

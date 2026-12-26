@@ -1,0 +1,165 @@
+import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { isDatabaseConfigured } from "../../config.js";
+import { db } from "../../db/client.js";
+import { playbookExecutions } from "../../db/schema.js";
+import { deriveExecutionStatus } from "./validator.js";
+import type {
+  ExecutionStatus,
+  PlaybookExecutionRecord,
+  QualityCheckResult,
+} from "./types.js";
+
+const mockExecutions: PlaybookExecutionRecord[] = [];
+
+export function isPlaybookDbPersistenceEnabled(): boolean {
+  return (
+    isDatabaseConfigured &&
+    process.env.NODE_ENV !== "test" &&
+    process.env.PIOS_DISABLE_DB_PERSISTENCE !== "true"
+  );
+}
+
+export async function startPlaybookExecution(params: {
+  chatId: number | null;
+  playbookId: string;
+  playbookVersion: string;
+  intent: string;
+  inputSummary?: Record<string, unknown>;
+  capabilitiesInvoked?: string[];
+}): Promise<PlaybookExecutionRecord> {
+  const id = randomUUID();
+  const startedAt = new Date();
+  const record: PlaybookExecutionRecord = {
+    id,
+    chatId: params.chatId,
+    playbookId: params.playbookId,
+    playbookVersion: params.playbookVersion,
+    intent: params.intent,
+    inputSummary: params.inputSummary ?? {},
+    capabilitiesInvoked: params.capabilitiesInvoked ?? [],
+    status: "running",
+    qualityChecks: [],
+    deliveryStatus: "pending",
+    error: null,
+    startedAt,
+    finishedAt: null,
+  };
+
+  if (!isPlaybookDbPersistenceEnabled()) {
+    mockExecutions.push(record);
+    if (mockExecutions.length > 100) mockExecutions.shift();
+    return record;
+  }
+
+  try {
+    await db.insert(playbookExecutions).values({
+      id: record.id,
+      chatId: record.chatId,
+      playbookId: record.playbookId,
+      playbookVersion: record.playbookVersion,
+      intent: record.intent,
+      inputSummary: record.inputSummary,
+      capabilitiesInvoked: record.capabilitiesInvoked,
+      status: record.status,
+      qualityChecks: [],
+      deliveryStatus: "pending",
+      startedAt,
+    });
+  } catch (err) {
+    console.warn("[playbooks] could not persist execution start:", (err as Error).message);
+  }
+
+  return record;
+}
+
+export async function finishPlaybookExecution(
+  record: PlaybookExecutionRecord,
+  params: {
+    capabilitiesInvoked?: string[];
+    qualityChecks: QualityCheckResult[];
+    deliveryStatus: "pending" | "delivered" | "failed" | "skipped" | "unknown";
+    statusOverride?: ExecutionStatus;
+    error?: string | null;
+  }
+): Promise<PlaybookExecutionRecord> {
+  const finishedAt = new Date();
+  const status: ExecutionStatus =
+    params.error
+      ? "failed"
+      : params.statusOverride ?? deriveExecutionStatus(params.qualityChecks);
+
+  const updated: PlaybookExecutionRecord = {
+    ...record,
+    capabilitiesInvoked: params.capabilitiesInvoked ?? record.capabilitiesInvoked,
+    qualityChecks: params.qualityChecks,
+    deliveryStatus: params.deliveryStatus,
+    status,
+    error: params.error ?? null,
+    finishedAt,
+  };
+
+  if (!isPlaybookDbPersistenceEnabled()) {
+    const idx = mockExecutions.findIndex((item) => item.id === record.id);
+    if (idx >= 0) mockExecutions[idx] = updated;
+    return updated;
+  }
+
+  try {
+    await db
+      .update(playbookExecutions)
+      .set({
+        capabilitiesInvoked: updated.capabilitiesInvoked,
+        status: updated.status,
+        qualityChecks: updated.qualityChecks,
+        deliveryStatus: updated.deliveryStatus,
+        error: updated.error,
+        finishedAt,
+      })
+      .where(eq(playbookExecutions.id, record.id));
+  } catch (err) {
+    console.warn("[playbooks] could not persist execution finish:", (err as Error).message);
+  }
+
+  return updated;
+}
+
+export async function updatePlaybookDeliveryStatus(
+  executionId: string,
+  params: {
+    deliveryStatus: "delivered" | "failed" | "skipped" | "unknown";
+    error?: string | null;
+  }
+): Promise<void> {
+  if (!isPlaybookDbPersistenceEnabled()) {
+    const idx = mockExecutions.findIndex((item) => item.id === executionId);
+    if (idx >= 0) {
+      mockExecutions[idx] = {
+        ...mockExecutions[idx]!,
+        deliveryStatus: params.deliveryStatus,
+        ...(params.error !== undefined ? { error: params.error } : {}),
+      };
+    }
+    return;
+  }
+
+  try {
+    await db
+      .update(playbookExecutions)
+      .set({
+        deliveryStatus: params.deliveryStatus,
+        ...(params.error ? { error: params.error } : {}),
+      })
+      .where(eq(playbookExecutions.id, executionId));
+  } catch (err) {
+    console.warn("[playbooks] could not update delivery status:", (err as Error).message);
+  }
+}
+
+export function getRecentMockExecutions(): readonly PlaybookExecutionRecord[] {
+  return mockExecutions;
+}
+
+export function clearMockExecutions(): void {
+  mockExecutions.length = 0;
+}

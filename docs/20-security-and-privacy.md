@@ -4,7 +4,7 @@ This document distinguishes existing controls from proposed controls. It does no
 
 ## Current access and secrets
 
-- **VERIFIED IN CODE:** bot middleware compares incoming chat ID with `TELEGRAM_OWNER_CHAT_ID`; other chats are ignored.
+- **VERIFIED IN CODE:** bot middleware compares incoming chat ID with `TELEGRAM_OWNER_CHAT_ID1`; other chats are ignored.
 - **VERIFIED IN CODE:** webhook mode uses Telegram's secret-token header check. No `setWebhook` automation exists.
 - **VERIFIED IN REPOSITORY:** `.gitignore` excludes `.env`. In `.env.example`, credential/sample-DSN values are replacement placeholders and non-secret configuration entries are example defaults. Never echo, commit, or attach live secrets.
 - **VERIFIED IN CODE:** scheduler and document commands are behind the existing owner-chat and duplicate-update middleware. `DOCUMENTS_ENABLED` defaults false.
@@ -37,7 +37,7 @@ Document uploads are extracted locally and are not sent to Gemini. TXT is decode
 
 ## AI provider privacy and costs
 
-- Current runtime sends prompts to Google Gemini with `GEMINI_API_KEY`. Actual account/project policy was not checked.
+- Current runtime sends prompts to Google Gemini with `GEMINI_API_KEY1`. Actual account/project policy was not checked.
 - Official model pages reviewed on 2026-12-26 say free-tier inputs for certain Flash models may be used to improve products, while paid tiers differ. Verify exact model terms/account controls before sending private documents or profile data.
 - Future OpenRouter use introduces OpenRouter and the selected upstream endpoint to the data path. Review each model/provider retention, region and training terms. Free pricing does not imply private processing.
 - No PIOS-level absolute spend cap or reserved quota exists. Hardcode-free fallback is not a cost policy. Require an explicit maximum spend and fail closed; record actual provider/model/usage/cost.

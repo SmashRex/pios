@@ -2,7 +2,7 @@ export type SchedulerJob = {
   id: string;
   kind: string;
   payload: Record<string, unknown>;
-  scheduleType: "once" | "interval" | "daily";
+  scheduleType: "once" | "interval" | "daily" | "weekly";
   intervalSeconds: number | null;
   localTime: string | null;
   timeZone: string | null;

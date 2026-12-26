@@ -4,7 +4,7 @@
 
 ## Current implementation
 
-PIOS currently uses Gemini via direct `fetch` in `src/ai/gemini-provider.ts` and requires `GEMINI_API_KEY`. `src/ai/available-gemini-models.ts` hardcodes four model IDs and numeric RPM/RPD values:
+PIOS currently uses Gemini via direct `fetch` in `src/ai/gemini-provider.ts` and requires `GEMINI_API_KEY1`. `src/ai/available-gemini-models.ts` hardcodes four model IDs and numeric RPM/RPD values:
 
 - `gemini-3.5-flash-lite` (routine)
 - `gemini-3.1-flash-lite` (routine)

@@ -2,54 +2,38 @@
 
 ## Current implementation (VERIFIED IN CODE)
 
-`src/telegram/bot.ts` constructs one Grammy `Bot`. Middleware:
+`src/telegram/bot.ts` constructs one Grammy `Bot`:
 
-1. Logs update/chat identifiers and returns without processing chats not equal to `TELEGRAM_OWNER_CHAT_ID`.
-2. Tracks overlap for incoming messages in process memory.
-3. Serializes updates by chat using `@grammyjs/runner`.
-4. Calls `saveIncoming`; database unique conflicts make duplicate updates stop before handlers.
-5. Routes supported slash commands before the generic intent classifier and accepts owner document uploads when explicitly enabled.
+1. Logs update/chat identifiers and rejects any chat not equal to `TELEGRAM_OWNER_CHAT_ID1`.
+2. Serializes updates by chat via `@grammyjs/runner` (`sequentialize`) and tracks in-process overlap.
+3. Calls `saveIncoming`; unique DB constraints (`update_id`, `(chat_id, message_id)`) suppress duplicate updates cleanly before handlers execute.
+4. Routes explicit slash commands (`/start`, `/brief`, `/watch`, `/docsearch`, `/docdelete`) and opt-in document uploads BEFORE the natural-language orchestrator.
+5. Delegates all other incoming text & replies to `handleTextMessage()` -> `handleConversationMessage()`.
 
-`src/telegram/store.ts` inserts incoming messages and outgoing replies in `telegram_messages`; DB unique constraints cover `update_id` and `(chat_id, message_id)`. Reply handling consults stored text and `telegram_message_entity_links`. The bot's only discovered entity link use is a sent brief message linked to its `briefs` row.
+## Conversational context & delivery telemetry
 
-## Modes
+- Outbound messages sent by the orchestrator save:
+  - Entity links in `telegram_message_entity_links` (`briefs.id` for briefs/stored-news lists)
+  - Message-specific item snapshots in `telegram_message_contexts` (`0010`) so direct replies to older lists/stories resolve the exact referenced item even after unrelated turns or process restarts
+  - Per-chat state (`lastIntent`, `lastTopic`, `lastUserMessage`, `lastAssistantMessage`, `lastBriefId`, `lastStory*`, `stylePreferences`) in `conversation_context` (`0009`, `0011`)
+- `handleTextMessage()` updates `playbook_executions.delivery_status` after `replyAndStore`: `"delivered"` when Telegram returns `message_id`, `"unknown"` if `message_id` is absent, or `"failed"` with error details if sending throws.
 
-- **Polling:** `TELEGRAM_MODE=polling` (default). After Fastify starts, `src/index.ts` initializes the bot and starts `run(bot)`.
-- **Webhook:** `TELEGRAM_MODE=webhook` registers `POST /webhooks/telegram` and Grammy checks the configured secret token. This repository does **not** call Telegram `setWebhook`; the owner/operator must arrange URL registration outside this code. Polling is not started in webhook mode.
-
-Do not run both modes for the same bot token concurrently. No public deployment URL or webhook endpoint has been configured or tested.
-
-## Existing user commands and interactions
+## Supported commands & natural-language interactions
 
 | Input | Behavior in code |
 |---|---|
-| `/start` | Sends online text and Telegram chat ID; does not create a `users` row. |
-| `/brief` | Builds/reuses a 24-hour daily brief. |
-| `/brief 1` … `/brief 168` | Builds/reuses an allowed time window (only 24-hour brief is reused). |
-| `/watch add <name> | <keyword1, keyword2>` | Adds a literal keyword watch over stored story titles/summaries. |
-| `/watch list` / `/watch remove <name>` | Lists/removes owner-managed watches. |
-| Telegram TXT/PDF/DOCX upload | When `DOCUMENTS_ENABLED=true`, downloads within 10 MB and stores extracted text; original bytes are not retained. |
-| `/docsearch <phrase>` | Searches stored extracted text locally; returns up to five results. |
-| `/docdelete <uuid>` | Deletes one stored document and its searchable text. |
-| Reply “link for 2” | Returns title and URL from the linked stored brief item. |
-| Reply “explain 2” / numbered follow-up | Reads brief item; attempts page fetch then asks Gemini to explain. |
-| Other slash command | Unsupported-command response; does not reach generic AI intent classification. |
-| Other text | Gemini intent classification, then generic model answer or “not built” response for schedule/reminders, save and job search. |
+| `/start` | Sends online status message and chat ID. |
+| `/brief` / `/brief <hours>` | Builds/reuses stored-news brief in `OWNER_TIME_ZONE`. |
+| `/watch add|list|remove` or natural language ("Monitor AI agents") | Lists, creates, or removes literal keyword watchers. |
+| TXT/PDF/DOCX upload, `/docsearch <q>`, `/docdelete <uuid>` | When `DOCUMENTS_ENABLED=true`, parses, searches, or deletes stored plaintext documents. |
+| Category/topic/time news ("AI and technology news", "What is happening in Nigeria AI space") | Searches stored feeds via word-boundary ranking (`stored-news-search.ts`) and formats clean Unicode with per-item category emoji and trust badge (`official source` / `reputable press`) — never unsolicited links. |
+| "Explain 2", "link for 2", "original link", direct Telegram reply | Resolves numbered or active story accurately from `telegram_message_contexts` or `conversation_context`; links return canonical URLs directly without triggering story explanations. |
+| Style directives ("Send emojis", "Be brief", "Explain more", "Use simple English", "Structure your answers", "No emojis") | Persists `conversation_context.style_preferences` and shapes formatting/prompts across turns. |
+| Self-awareness ("What AI model are you using?", "Which feeds do you monitor?") | `GET_SYSTEM_INFO` inspects verified `GEMINI_MODELS`, task routing order, daily DB usage, playbooks, and `news_sources`. |
+| Short elliptical follow-ups ("How", "Why?", "Which one?") & integration how-to ("How can I make you see my Twitter feed?") | Uses `repliedText` + recent user/assistant messages; answers integration questions constructively (RSS/Atom, `/watch`, doc uploads) and gracefully falls back if Gemini is unavailable. |
+| Planned capabilities (scholarships, career/CV, NITDA policy version diffing, reminders) | Fail closed honestly via planned playbooks or descriptive `UNSUPPORTED_CAPABILITY` topic. |
 
-Watchers use literal substring matching and are not semantic search or fact verification. Documents are disabled by default; extracted text is stored as ordinary DB text. Existing single-owner authorization and duplicate-update protection apply to new commands and upload handling. No source-management or document-export command exists.
+## Modes
 
-## User-confirmed local testing
-
-**USER CONFIRMED:** the owner created the bot through BotFather, configured credentials and tested the bot locally. No exact commands, expected results, test dates or logs were supplied. This statement confirms only that some local bot test occurred; individual commands, persistence, duplicate handling, webhook security and deployment remain **NOT RUNTIME VERIFIED** unless separately demonstrated.
-
-`scripts/telegram-me.ts` calls Telegram `getMe`; `scripts/test-telegram-webhook-locally.ts` expects a running local server and writes/deletes database rows. Neither was run in the documentation task.
-
-## Local procedure
-
-Set a disposable bot token, owner chat ID, development database, Gemini key and `TELEGRAM_MODE=polling` in `.env`. Run migrations against the intended development DB, then `npm run dev`. Send `/start` from the configured owner chat. Stop the process to stop polling.
-
-For webhook mode, use a controlled externally reachable endpoint, configure Telegram's webhook and secret through an operator-managed procedure, then verify the secret rejection and duplicate behavior using isolated infrastructure. Do not expose actual tokens/secrets in docs or logs.
-
-## Limits
-
-Authorization is a single numeric chat-ID comparison, not Telegram user identity plus chat membership policy. Messages are not tied to a user FK. No rate limit, message retention/cleanup command, durable overlap tracker, callback-query workflow or multi-user isolation is implemented. The scheduler and Telegram polling runner now stop on process shutdown signals.
+- **Polling (`TELEGRAM_MODE=polling`, default):** Active via Grammy runner after Fastify listens.
+- **Webhook (`TELEGRAM_MODE=webhook`):** Registers `POST /webhooks/telegram` with `TELEGRAM_WEBHOOK_SECRET`; does not call Telegram `setWebhook`.

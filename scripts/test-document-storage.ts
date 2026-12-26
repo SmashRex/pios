@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
 import { eq } from "drizzle-orm";
-import { db, pool } from "../src/db/client.js";
-import { documents } from "../src/db/schema.js";
-import {
-  deleteStoredDocument,
-  saveDocument,
-  searchStoredDocuments,
-} from "../src/documents/store-document.js";
+import { assertDisposableTestDatabase, prepareIsolatedDbEnv } from "./test-db-guard.js";
+
+prepareIsolatedDbEnv();
+
+const [
+  { db, pool },
+  { documents },
+  { deleteStoredDocument, saveDocument, searchStoredDocuments },
+] = await Promise.all([
+  import("../src/db/client.js"),
+  import("../src/db/schema.js"),
+  import("../src/documents/store-document.js"),
+]);
 
 async function main(): Promise<void> {
-  if (process.env.PIOS_ALLOW_DB_TESTS !== "true") {
-    throw new Error("Set PIOS_ALLOW_DB_TESTS=true to run isolated persistence tests");
-  }
+  await assertDisposableTestDatabase(db);
   let documentId: string | undefined;
   const uniquePhrase = `PIOS storage fixture ${Date.now()}`;
   try {

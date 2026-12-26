@@ -8,6 +8,7 @@ export async function loadBriefItems(briefId: string) {
   return db
     .select({
       position: briefItems.position,
+      newsItemId: briefItems.newsItemId,
       title: briefItems.title,
       source: briefItems.source,
       url: briefItems.url,

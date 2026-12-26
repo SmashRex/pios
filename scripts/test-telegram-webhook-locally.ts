@@ -11,8 +11,8 @@ const fakeUpdate = {
   message: {
     message_id: 999001,
     date: Math.floor(Date.now() / 1000),
-    chat: { id: config.TELEGRAM_OWNER_CHAT_ID, type: "private" },
-    from: { id: config.TELEGRAM_OWNER_CHAT_ID, is_bot: false, first_name: "Test" },
+    chat: { id: config.TELEGRAM_OWNER_CHAT_ID1, type: "private" },
+    from: { id: config.TELEGRAM_OWNER_CHAT_ID1, is_bot: false, first_name: "Test" },
     text: "webhook test",
   },
 };

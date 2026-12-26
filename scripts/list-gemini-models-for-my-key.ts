@@ -6,10 +6,10 @@ try {
   // no .env file
 }
 
-const key = process.env.GEMINI_API_KEY;
+const key = process.env.GEMINI_API_KEY1;
 
 if (!key) {
-  console.error("FAILED: GEMINI_API_KEY is missing from .env");
+  console.error("FAILED: GEMINI_API_KEY1 is missing from .env");
   process.exit(1);
 }
 

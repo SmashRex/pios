@@ -1,53 +1,59 @@
 # Repository Structure
 
-## Tracked first-party inventory
-
-The inspected Git tree has 97 tracked files: 37 `src/` files, 33 `scripts/` files, 15 `drizzle/` files, 7 `prompts/` files, and 5 root configuration/lock files. `node_modules/` is installed dependency content, not first-party application code.
+## First-party directories
 
 ```text
 .
 ├── README.md                         # Project entry point and docs navigation
-├── HANDOVER.md                       # Current development handover
-├── CHANGELOG.md                      # Milestone summary, not runtime proof
-├── .env.example                      # Credential placeholders and non-secret example defaults
-├── package.json / package-lock.json  # Scripts and locked dependencies
-├── tsconfig.json
-├── drizzle.config.ts
-├── docs/                             # Architecture, operations, roadmap and domain specs
+├── HANDOVER.md                       # Current engineering handover
+├── CHANGELOG.md                      # Milestone & migration summary
+├── .env.example                      # Configuration template (no secrets)
+├── package.json / package-lock.json  # Dependencies & npm scripts
+├── tsconfig.json                     # App TypeScript compiler config
+├── drizzle.config.ts                 # Drizzle Kit config (DATABASE_URL)
+├── docs/                             # Maintained technical & roadmap docs (00–25)
 ├── drizzle/
-│   ├── 0000_*.sql ... 0007_*.sql     # Eight additive schema migrations
-│   └── meta/                         # Eight snapshots and migration journal
+│   ├── 0000_*.sql ... 0011_*.sql     # 12 additive PostgreSQL migrations
+│   └── meta/                         # Drizzle snapshots & migration journal
+├── playbooks/
+│   ├── core/                         # general-conversation.md, research-methodology.md
+│   ├── intelligence/                 # news, topic-monitoring, nigeria, ai, quantum
+│   ├── knowledge/                    # document-intelligence, research-library
+│   └── opportunities/                # career-intelligence, scholarship-intelligence
+├── toolbox/
+│   ├── manifest.json                 # Approved playbook asset registry
+│   ├── references/                   # Source evaluation & quality checklists
+│   ├── schemas/                      # Resolved intent JSON schema
+│   └── templates/                    # Brief & story formatting templates
 ├── prompts/
-│   ├── system/                       # Core system prompt
-│   ├── tasks/                        # Runtime and unused prompt variants
-│   └── tests/                        # Classifier cases (data fixture)
-├── scripts/                          # Manual operations, probes and ad hoc tests
+│   ├── system/                       # core-agent.md
+│   ├── tasks/                        # Chat, intent classification, brief selection & story explanation prompts
+│   └── tests/                        # Classifier test fixtures
+├── scripts/                          # Offline unit/black-box/SSRF suites, guarded DB tests & ops helpers
+│   ├── test-db-guard.ts              # Mandatory isolation guard for PostgreSQL tests
+│   └── test-blackbox-acceptance.ts   # End-to-end offline black-box acceptance suite
 └── src/
-    ├── ai/                           # Gemini adapter/task routing, fallback, quotas and prompts
-    ├── brief/                        # On-demand news brief workflow
-    ├── db/                           # Pool and Drizzle schema
-    ├── documents/                    # Telegram download and bounded text extraction/search
-    ├── email/                        # Optional Resend adapter
-    ├── news/                         # RSS/Atom, safe fetch, watcher matching
-    ├── scheduler/                    # Persistent jobs, leases, retry and handlers
-    ├── telegram/                     # Bot and message flows
+    ├── ai/                           # Gemini REST adapter, task routing, usage tracking & prompt loader
+    ├── brief/                        # Stored-news brief selection, persistence & item explanation
+    ├── db/                           # PostgreSQL pool & 17-table Drizzle schema
+    ├── documents/                    # Opt-in TXT/PDF/DOCX extraction, search & deletion
+    ├── email/                        # Optional Resend email adapter
+    ├── intelligence/
+    │   ├── interaction/              # Orchestrator, intent/time-window/context resolvers, search, formatting, introspection
+    │   └── playbooks/                # Loader, registry, resolver, executor & quality-gate validators
+    ├── news/                         # RSS/Atom parsing, SSRF-safe HTTP fetch, source checker & topic watchers
+    ├── scheduler/                    # Persistent jobs, leases, retries, run history & handlers
+    ├── telegram/                     # Grammy bot, owner gate, commands, message persistence & delivery status
     ├── config.ts
     ├── current-date-and-time.ts
     ├── index.ts
     └── server.ts
 ```
 
-## Important scripts
+## Important script categories
 
-- Manual feed fetch: `scripts/run-news-check-now.ts`.
-- DB inspection: `scripts/db-test.ts`, `db-tables.ts`, `db-messages.ts`, plus show-saved scripts. They use configured DB and should be treated as integration utilities.
-- Provider/bot probes: Gemini scripts and `telegram-me.ts` make external API requests.
-- Pure/local checks: feed parser, brief formatting, reply parser and overlap tracking scripts.
-- DB-writing scripts include source insertion, duplicate tests, brief reuse/storage tests, model-count tests, entity-link tests and story-change tests. Read each before executing.
-- Webhook test requires a live local server and DB and creates/deletes rows.
+- **Offline unit/security/context suites (`npm test`, `npm run test:intelligence`, `npm run test:blackbox`):** Force `NODE_ENV=test` and `PIOS_DISABLE_DB_PERSISTENCE=true` before module imports so they never touch live PostgreSQL or external APIs.
+- **Guarded PostgreSQL integration tests (`npm run test:db`, `scripts/test-message-context-db.ts`):** Protected by `scripts/test-db-guard.ts`; fail closed unless `PIOS_ALLOW_DB_TESTS=true` AND an explicit disposable `PIOS_TEST_DATABASE_URL` (non-`neondb`) are supplied.
+- **Operational utilities:** `scripts/add-test-news-sources.ts` (idempotent `onConflictDoNothing` seed list including `FMCIDE Nigeria` & `TechCabal`), `scripts/run-news-check-now.ts`, DB/API probes (`db-test.ts`, `telegram-me.ts`).
 
-## Documentation and Git status
-
-The 97-file tracked Git tree describes the committed baseline; subsequent work in this workspace has modified tracked package/source files and added untracked reports, docs, migration/source/test files. The documentation baseline, prior iteration reports and this new implementation report are untracked; nothing has been staged or committed. `layer7-review-bundle.txt` is pre-existing, preserved and not authoritative. This is a point-in-time status; check `git status --short` before further changes. `.env` is ignored and must not be committed.
-
-For function-level module behavior, see [architecture](03-system-architecture.md), [database](08-database-and-data-model.md), and [prompt catalogue](25-prompt-catalog.md).
+The root-level `PIOS_*.md` reports remain untouched historical point-in-time snapshots.

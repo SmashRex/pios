@@ -74,6 +74,20 @@ export const geminiModelDailyUsage = pgTable(
   ]
 );
 
+export type SourceReviewStatus =
+  | "DISCOVERED"
+  | "ASSESSED"
+  | "APPROVED"
+  | "MONITORED"
+  | "SUSPENDED";
+
+export type RetrievalStatus =
+  | "discovered"
+  | "retrieved"
+  | "extracted"
+  | "supported"
+  | "verified";
+
 export const newsSources = pgTable("news_sources", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull().unique(),
@@ -81,6 +95,13 @@ export const newsSources = pgTable("news_sources", {
   trustTier: integer("trust_tier").notNull(), // 1 official, 2 reputable press, 3 community, 4 unknown
   enabled: boolean("enabled").notNull().default(true),
   checkEveryMinutes: integer("check_every_minutes").notNull().default(60),
+  sourceCategory: text("source_category").notNull().default("general"),
+  sourceType: text("source_type").notNull().default("rss_feed"),
+  acquisitionMethod: text("acquisition_method").notNull().default("rss_atom"),
+  geographicScope: text("geographic_scope").notNull().default("global"),
+  subjectAreas: text("subject_areas").array().notNull().default([]),
+  reviewStatus: text("review_status").$type<SourceReviewStatus>().notNull().default("MONITORED"),
+  knownLimitations: text("known_limitations"),
   etag: text("etag"),
   lastModified: text("last_modified"),
   lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
@@ -102,6 +123,9 @@ export const newsItems = pgTable("news_items", {
   publishedAt: timestamp("published_at", { withTimezone: true }), // empty when the feed gives no date
   contentHash: text("content_hash").notNull(),
   foundAtSetup: boolean("found_at_setup").notNull().default(false),
+  acquisitionMethod: text("acquisition_method").notNull().default("rss_atom"),
+  retrievalStatus: text("retrieval_status").$type<RetrievalStatus>().notNull().default("retrieved"),
+  evidenceStatus: text("evidence_status").notNull().default("feed_summary"),
   firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
   lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -239,3 +263,208 @@ export const documents = pgTable(
   },
   (t) => [index("documents_created_at_idx").on(t.createdAt)]
 );
+
+export type ConversationStylePreferences = {
+  emojis?: "more" | "minimal" | "none";
+  verbosity?: "brief" | "balanced" | "detailed";
+  language?: "simple" | "standard";
+  structure?: "structured" | "natural";
+};
+
+export const conversationContext = pgTable("conversation_context", {
+  chatId: bigint("chat_id", { mode: "number" }).primaryKey(),
+  lastBriefId: uuid("last_brief_id").references(() => briefs.id, { onDelete: "set null" }),
+  lastBriefMessageId: bigint("last_brief_message_id", { mode: "number" }),
+  lastStoryPosition: integer("last_story_position"),
+  lastStoryNewsItemId: uuid("last_story_news_item_id").references(() => newsItems.id, {
+    onDelete: "set null",
+  }),
+  lastStoryTitle: text("last_story_title"),
+  lastStoryUrl: text("last_story_url"),
+  lastDocumentId: uuid("last_document_id").references(() => documents.id, {
+    onDelete: "set null",
+  }),
+  lastDocumentFilename: text("last_document_filename"),
+  lastReminderId: uuid("last_reminder_id"),
+  lastReminderTitle: text("last_reminder_title"),
+  lastIntent: text("last_intent"),
+  lastPlaybookId: text("last_playbook_id"),
+  lastExecutionId: uuid("last_execution_id"),
+  lastTopic: text("last_topic"),
+  lastCategory: text("last_category"),
+  lastUserMessage: text("last_user_message"),
+  lastAssistantMessage: text("last_assistant_message"),
+  stylePreferences: jsonb("style_preferences")
+    .$type<ConversationStylePreferences>()
+    .notNull()
+    .default({}),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type MessageContextType =
+  | "morning_brief"
+  | "stored_news_search"
+  | "topic_watch_results"
+  | "story_explanation"
+  | "link_response"
+  | "watch_list";
+
+export type MessageContextItem = {
+  position: number;
+  newsItemId: string | null;
+  title: string;
+  url: string;
+  source: string;
+  publishedAt: string | null;
+  summary: string | null;
+  why: string | null;
+  category: string | null;
+  line: string | null;
+  trustTier: number | null;
+};
+
+export const telegramMessageContexts = pgTable(
+  "telegram_message_contexts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: bigint("chat_id", { mode: "number" }).notNull(),
+    messageId: bigint("message_id", { mode: "number" }).notNull(),
+    replyToMessageId: bigint("reply_to_message_id", { mode: "number" }),
+    contextType: text("context_type").notNull(),
+    query: text("query"),
+    briefId: uuid("brief_id").references(() => briefs.id, { onDelete: "set null" }),
+    items: jsonb("items").$type<MessageContextItem[]>().notNull().default([]),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("telegram_message_contexts_chat_message_unique").on(t.chatId, t.messageId),
+    index("telegram_message_contexts_chat_created_idx").on(t.chatId, t.createdAt),
+  ]
+);
+
+export const playbookExecutions = pgTable(
+  "playbook_executions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: bigint("chat_id", { mode: "number" }),
+    playbookId: text("playbook_id").notNull(),
+    playbookVersion: text("playbook_version").notNull(),
+    intent: text("intent").notNull(),
+    inputSummary: jsonb("input_summary").$type<Record<string, unknown>>().notNull().default({}),
+    capabilitiesInvoked: text("capabilities_invoked").array().notNull().default([]),
+    status: text("status").notNull().default("pending"),
+    qualityChecks: jsonb("quality_checks")
+      .$type<Array<{ id: string; label: string; outcome: string; evidence: string; humanReviewRequired?: boolean }>>()
+      .notNull()
+      .default([]),
+    deliveryStatus: text("delivery_status").notNull().default("pending"),
+    error: text("error"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("playbook_executions_chat_started_idx").on(t.chatId, t.startedAt),
+    index("playbook_executions_playbook_idx").on(t.playbookId, t.startedAt),
+  ]
+);
+
+export type EmailCategory =
+  | "test"
+  | "daily_brief"
+  | "weekly_digest"
+  | "breaking_alert"
+  | "watcher_summary"
+  | "urgent_alert";
+
+export type EmailDeliveryStatus =
+  | "pending"
+  | "accepted"
+  | "delivered"
+  | "bounced"
+  | "failed";
+
+export const emailPreferences = pgTable("email_preferences", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  ownerKey: text("owner_key").notNull().unique().default("owner"),
+  enabled: boolean("enabled").notNull().default(true),
+  dailyBriefEnabled: boolean("daily_brief_enabled").notNull().default(true),
+  weeklyDigestEnabled: boolean("weekly_digest_enabled").notNull().default(true),
+  weeklyDigestDay: integer("weekly_digest_day").notNull().default(0), // 0 = Sunday
+  weeklyDigestLocalTime: text("weekly_digest_local_time").notNull().default("18:00"),
+  breakingAlertsEnabled: boolean("breaking_alerts_enabled").notNull().default(true),
+  watcherSummaryEnabled: boolean("watcher_summary_enabled").notNull().default(true),
+  urgentAlertsEnabled: boolean("urgent_alerts_enabled").notNull().default(true),
+  timeZone: text("time_zone").notNull().default("Africa/Lagos"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const emailDeliveries = pgTable(
+  "email_deliveries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    category: text("category").$type<EmailCategory>().notNull(),
+    recipient: text("recipient").notNull(),
+    subject: text("subject").notNull(),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    provider: text("provider").notNull().default("resend"),
+    providerMessageId: text("provider_message_id"),
+    status: text("status").$type<EmailDeliveryStatus>().notNull().default("pending"),
+    httpStatus: integer("http_status"),
+    attempts: integer("attempts").notNull().default(0),
+    error: text("error"),
+    metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("email_deliveries_category_created_idx").on(t.category, t.createdAt),
+    index("email_deliveries_status_created_idx").on(t.status, t.createdAt),
+  ]
+);
+
+export type ReminderRecurrence = "none" | "daily" | "weekly" | "monthly";
+export type ReminderStatus = "pending" | "sent" | "completed" | "cancelled" | "paused";
+export type ReminderUrgency = "normal" | "urgent";
+export type ReminderNotifyChannel = "telegram" | "email" | "both";
+
+export const reminders = pgTable(
+  "reminders",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: bigint("chat_id", { mode: "number" }).notNull(),
+    title: text("title").notNull(),
+    notes: text("notes"),
+    dueAt: timestamp("due_at", { withTimezone: true }).notNull(),
+    timeZone: text("time_zone").notNull().default("Africa/Lagos"),
+    recurrence: text("recurrence").$type<ReminderRecurrence>().notNull().default("none"),
+    status: text("status").$type<ReminderStatus>().notNull().default("pending"),
+    urgency: text("urgency").$type<ReminderUrgency>().notNull().default("normal"),
+    notifyVia: text("notify_via").$type<ReminderNotifyChannel>().notNull().default("telegram"),
+    nextNotifyAt: timestamp("next_notify_at", { withTimezone: true }),
+    lastNotifiedAt: timestamp("last_notified_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    deliveryAttempts: integer("delivery_attempts").notNull().default(0),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("reminders_due_idx").on(t.status, t.nextNotifyAt),
+    index("reminders_chat_status_idx").on(t.chatId, t.status, t.dueAt),
+  ]
+);
+
+export const retentionPolicies = pgTable("retention_policies", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  policyKey: text("policy_key").notNull().unique(),
+  targetTable: text("target_table").notNull(),
+  retentionDays: integer("retention_days").notNull(),
+  enabled: boolean("enabled").notNull().default(false),
+  dryRunOnly: boolean("dry_run_only").notNull().default(true),
+  description: text("description").notNull(),
+  lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+  lastAffectedCount: integer("last_affected_count").notNull().default(0),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

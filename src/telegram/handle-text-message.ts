@@ -1,76 +1,117 @@
 import type { Context } from "grammy";
-import { AllModelsUnavailableError, askAiWithFallback } from "../ai/ask-ai-with-fallback.js";
-import { classifyUserMessage, type MessageLabel } from "../ai/classify-user-message.js";
-import { loadPrompt } from "../ai/load-prompt.js";
+import { defaultContextStore } from "../intelligence/interaction/context-resolver.js";
+import { handleConversationMessage } from "../intelligence/interaction/conversation-service.js";
+import { updatePlaybookDeliveryStatus } from "../intelligence/playbooks/executor.js";
 import { findWhatAReplyRefersTo } from "./find-what-a-reply-refers-to.js";
+import { linkMessageToEntity } from "./message-entity-links.js";
 import { replyAndStore } from "./store.js";
-import { describeNow } from "../current-date-and-time.js";
-import { handleBriefReply } from "./handle-brief-reply.js";
 
-// Features that do not exist yet. The bot says so instead of guessing.
-const NOT_BUILT_YET: Partial<Record<MessageLabel["intent"], string>> = {
-  schedule_question: "your schedule or reminders",
-  save_item: "saving items",
-  job_search: "job searches",
+export type HandleTextMessageDeps = {
+  findWhatAReplyRefersTo: typeof findWhatAReplyRefersTo;
+  handleConversationMessage: typeof handleConversationMessage;
+  replyAndStore: typeof replyAndStore;
+  linkMessageToEntity: typeof linkMessageToEntity;
+  updatePlaybookDeliveryStatus: typeof updatePlaybookDeliveryStatus;
+  contextStore: Pick<typeof defaultContextStore, "saveMessageContext" | "upsert">;
 };
 
-export async function handleTextMessage(ctx: Context) {
+const defaultDeps: HandleTextMessageDeps = {
+  findWhatAReplyRefersTo,
+  handleConversationMessage,
+  replyAndStore,
+  linkMessageToEntity,
+  updatePlaybookDeliveryStatus,
+  contextStore: defaultContextStore,
+};
+
+export async function handleTextMessage(
+  ctx: Context,
+  overrides: Partial<HandleTextMessageDeps> = {}
+) {
+  const deps: HandleTextMessageDeps = { ...defaultDeps, ...overrides };
   const message = ctx.message;
   if (!message?.text || !ctx.chat) return;
 
-  const repliedToId = message.reply_to_message?.message_id;
-  const found = repliedToId ? await findWhatAReplyRefersTo(ctx.chat.id, repliedToId) : null;
+  const repliedToId = message.reply_to_message?.message_id ?? null;
+  const found = repliedToId ? await deps.findWhatAReplyRefersTo(ctx.chat.id, repliedToId) : null;
   const repliedText = found?.repliedMessageText ?? message.reply_to_message?.text ?? null;
-    // A reply to a brief: "link for 2" and "what is the second one about" use the stored items.
-  if (repliedToId && found?.entity?.entityType === "brief") {
-    const handled = await handleBriefReply(ctx, found.entity.entityId, message.text);
-    if (handled) return;
-  }
-  await ctx.replyWithChatAction("typing").catch(() => {});
 
+  await ctx.replyWithChatAction?.("typing")?.catch(() => {});
+
+  const result = await deps.handleConversationMessage({
+    chatId: ctx.chat.id,
+    messageId: message.message_id,
+    text: message.text,
+    repliedToMessageId: repliedToId,
+    repliedEntity: found?.entity ?? null,
+    repliedMessageContext: found?.messageContext ?? null,
+    repliedText,
+  });
+
+  console.log(
+    `[orchestrator] intent=${result.intent.intent} (${result.intent.source}) playbook=${result.playbookId ?? "none"}:${result.playbookStatus} execution=${result.execution?.status ?? "none"}`
+  );
+
+  let sent: Awaited<ReturnType<typeof replyAndStore>> | undefined;
   try {
-    const { label, modelId, promptVersion } = await classifyUserMessage({
-      message: message.text,
-      isReply: Boolean(repliedToId),
-      repliedText,
+    sent = await deps.replyAndStore(ctx, result.text, {
+      disableLinkPreview: result.disableLinkPreview,
     });
-    console.log(
-      `[chat] intent=${label.intent} complexity=${label.complexity} labeled by ${modelId} (classifier prompt v${promptVersion})`
-    );
-
-    const notBuilt = NOT_BUILT_YET[label.intent];
-    if (notBuilt) {
-      return replyAndStore(
-        ctx,
-        `I understood that as a request about ${notBuilt}, but I can't do that yet. That part isn't built.`
-      );
+  } catch (err) {
+    const errorMsg = err instanceof Error ? err.message : "Telegram delivery failed";
+    if (result.execution?.id) {
+      await deps.updatePlaybookDeliveryStatus(result.execution.id, {
+        deliveryStatus: "failed",
+        error: errorMsg.slice(0, 300),
+      });
     }
-
-    const tier = label.complexity === "complex" && label.intent !== "greeting" ? "heavy" : "routine";
-
-    const system = await loadPrompt("core-agent", {}, "system");
-    const task = await loadPrompt("answer-chat-message", {
-      current_time: describeNow(),
-      message: message.text.slice(0, 2000),
-      replied_text: repliedText ? repliedText.slice(0, 1500) : "none",
-    });
-
-    const answer = await askAiWithFallback({
-      tier,
-      task: "conversation",
-      prompt: task.text,
-      systemInstruction: system.text,
-    });
-    console.log(
-      `[chat] answered by ${answer.modelId} in ${answer.latencyMs} ms (core-agent v${system.version}, answer prompt v${task.version})`
-    );
-
-    return replyAndStore(ctx, answer.text.slice(0, 3800));
-  } catch (e) {
-    if (e instanceof AllModelsUnavailableError) {
-      return replyAndStore(ctx, "My AI models are busy or unavailable right now. Please try again in a few minutes.");
-    }
-    console.error("[chat] unexpected error:", (e as Error).message);
-    return replyAndStore(ctx, "Something went wrong on my side, and I've logged it.");
+    throw err;
   }
+
+  if (result.execution?.id) {
+    await deps.updatePlaybookDeliveryStatus(result.execution.id, {
+      deliveryStatus: sent?.message_id ? "delivered" : "unknown",
+      error: sent?.message_id ? null : "Telegram send returned without confirmed message_id",
+    });
+  }
+
+  if (sent?.chat?.id && sent?.message_id) {
+    if (result.linkBriefId) {
+      await deps
+        .linkMessageToEntity({
+          chatId: sent.chat.id,
+          messageId: sent.message_id,
+          entityType: "brief",
+          entityId: result.linkBriefId,
+        })
+        .catch((err) => console.warn("[orchestrator] could not link brief message:", (err as Error).message));
+    }
+
+    if (result.outboundContext && deps.contextStore.saveMessageContext) {
+      await deps.contextStore
+        .saveMessageContext({
+          chatId: sent.chat.id,
+          messageId: sent.message_id,
+          replyToMessageId: message.message_id,
+          contextType: result.outboundContext.contextType,
+          query: result.outboundContext.query,
+          briefId: result.outboundContext.briefId,
+          items: result.outboundContext.items,
+        })
+        .catch((err) => console.warn("[orchestrator] could not persist message context:", (err as Error).message));
+    }
+
+    if (
+      result.outboundContext &&
+      (result.outboundContext.contextType === "morning_brief" ||
+        result.outboundContext.contextType === "stored_news_search" ||
+        result.outboundContext.contextType === "topic_watch_results")
+    ) {
+      await deps.contextStore
+        .upsert(sent.chat.id, { lastBriefMessageId: sent.message_id })
+        .catch(() => {});
+    }
+  }
+
+  return sent;
 }

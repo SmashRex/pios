@@ -83,3 +83,42 @@ export function nextDailyInstant(
 
   throw new Error(`Could not calculate next daily run for ${timeZone}`);
 }
+
+export function nextWeeklyInstant(
+  dayOfWeek: number, // 0 = Sunday .. 6 = Saturday
+  localTime: string,
+  timeZone: string,
+  now: Date = new Date()
+): Date {
+  if (!Number.isInteger(dayOfWeek) || dayOfWeek < 0 || dayOfWeek > 6) {
+    throw new Error(`Invalid weekly dayOfWeek: ${dayOfWeek}`);
+  }
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(localTime);
+  if (!match) throw new Error(`Invalid weekly schedule time: ${localTime}`);
+
+  const current = partsInTimeZone(now, timeZone);
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  let date = new Date(Date.UTC(current.year, current.month - 1, current.day));
+
+  for (let offset = 0; offset < 10; offset += 1) {
+    const weekday = date.getUTCDay();
+    if (weekday === dayOfWeek) {
+      const candidate = wallTimeToInstant(
+        {
+          year: date.getUTCFullYear(),
+          month: date.getUTCMonth() + 1,
+          day: date.getUTCDate(),
+          hour,
+          minute,
+        },
+        timeZone
+      );
+      if (candidate.getTime() > now.getTime()) return candidate;
+    }
+    date = new Date(date.getTime() + 86_400_000);
+  }
+
+  throw new Error(`Could not calculate next weekly run for ${timeZone}`);
+}
+

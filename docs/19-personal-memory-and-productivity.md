@@ -2,25 +2,11 @@
 
 ## Existing state
 
-**PARTIALLY IMPLEMENTED:** PIOS stores Telegram message text and reply metadata, links a brief message to a brief entity ID, and can recover stored reply text. This is limited interaction context, not long-term profile memory. No semantic/vector search, memory extraction, timetable, tasks, reminders, document retrieval, progress tracking or retention system exists.
+- **Conversational context & preferences (`IMPLEMENTED` in Layer 4):** PIOS persists per-chat conversational memory (`conversation_context` — `lastBriefId`, active story metadata, recent user/assistant turns, and persistent `style_preferences`: emojis, verbosity, plain English, structure) plus message-specific item snapshots (`telegram_message_contexts`) and entity links (`telegram_message_entity_links`).
+- **Schedules, reminders & retention (`NOT IMPLEMENTED` — Layer 11):** No persistent reminder table, reminder scheduler handler, calendar OAuth, or automated message/brief/document retention cleanup job exists yet. Reminder and schedule requests cleanly classify as `UNSUPPORTED_CAPABILITY` (`topic: "schedule and reminders"`).
 
-## Planned profile and memory
+## Planned Layer 11 & memory scope
 
-- Store a minimal owner-controlled profile: stable preferences/goals, skills and context only when useful.
-- Each memory item has source, date, confidence, sensitivity, owner-confirmed state and expiry/review policy.
-- Separate asserted fact, user preference, model inference and temporary context.
-- Allow owner inspect/edit/forget/export; propagate deletion to indexes, derived summaries and backups per documented retention.
-- Retrieval returns provenance and relevant excerpts; model-generated memory is never silently authoritative.
-
-## Planned schedule and task support
-
-- Model timezone (`Africa/Lagos` currently used for display), recurrence and local-time semantics explicitly.
-- Persist reminders/tasks with due time, source, status, recurrence, idempotency and edit/cancel history.
-- Use the durable scheduler, not in-memory timers, for delivery; retry safely and prevent duplicate notifications.
-- Distinguish calendar facts from inferred availability; never claim schedule access without connected data.
-
-## Acceptance criteria
-
-Test owner isolation, memory provenance, correction/deletion, stale memory, timezone boundaries, restart recovery, duplicate reminders, delivery failure and export. Personal content must not be sent to an AI provider unless the provider/data policy is explicitly approved.
-
-See [database](08-database-and-data-model.md), [scheduler](13-scheduler-and-automation.md), [security](20-security-and-privacy.md) and [roadmap](02-roadmap.md).
+- Persist timezone-aware (`OWNER_TIME_ZONE`, default `Africa/Lagos`) reminders in PostgreSQL with idempotent delivery keys, edit/cancel history, and durable scheduler delivery (`deliver_reminders`).
+- Add configurable data-retention and cleanup jobs (`run_retention_cleanup`) across messages, expired contexts, briefs, and stored documents.
+- Add owner-controlled long-term profile memory with explicit provenance, confidence, sensitivity, and deletion propagation before V1 career workflows.

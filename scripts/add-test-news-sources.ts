@@ -6,7 +6,10 @@ const SOURCES = [
   { name: "TypeScript blog", feedUrl: "https://devblogs.microsoft.com/typescript/feed/", trustTier: 1 },
   { name: "OpenAI news", feedUrl: "https://openai.com/news/rss.xml", trustTier: 1 },
   { name: "Google DeepMind blog", feedUrl: "https://deepmind.google/blog/rss.xml", trustTier: 1 },
-  { name: "NITDA", feedUrl: "https://nitda.gov.ng/feed/", trustTier: 1 },
+  // NITDA (https://nitda.gov.ng/feed/) migrated to Next.js HTML (/media/news) with no RSS feed;
+  // FMCIDE is NITDA's supervising Nigerian Federal Ministry and publishes valid RSS/Atom XML.
+  { name: "FMCIDE Nigeria", feedUrl: "https://fmcide.gov.ng/feed/", trustTier: 1 },
+  { name: "TechCabal", feedUrl: "https://techcabal.com/feed/", trustTier: 2 },
   { name: "NASA", feedUrl: "https://www.nasa.gov/feed/", trustTier: 1 },
   { name: "WHO news", feedUrl: "https://www.who.int/rss-feeds/news-english.xml", trustTier: 1 },
   { name: "BBC News Africa", feedUrl: "https://feeds.bbci.co.uk/news/world/africa/rss.xml", trustTier: 2 },
