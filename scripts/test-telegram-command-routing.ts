@@ -1,20 +1,23 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import type { Update, UserFromGetMe } from "grammy/types";
+import type { BotFullInfo, Update } from "grammy/types";
 import type { BriefResult } from "../src/brief/get-brief.js";
 
-process.env.NODE_ENV ||= "test";
-process.env.DATABASE_URL ||= "postgres://test:test@127.0.0.1:5432/test";
-process.env.TELEGRAM_BOT_TOKEN ||= "123456:TEST_TOKEN";
-process.env.TELEGRAM_OWNER_CHAT_ID ||= "4242";
-process.env.TELEGRAM_WEBHOOK_SECRET ||= "test-webhook-secret-123456";
-process.env.GEMINI_API_KEY ||= "test-gemini-key";
+process.env.NODE_ENV = "test";
+process.env.PIOS_DISABLE_DB_PERSISTENCE = "true";
+process.env.DATABASE_URL = "";
+process.env.TELEGRAM_BOT_TOKEN = "123456:TEST_TOKEN";
+process.env.TELEGRAM_OWNER_CHAT_ID1 = "4242";
+process.env.TELEGRAM_WEBHOOK_SECRET = "test-webhook-secret-123456";
+process.env.GEMINI_API_KEY1 = "";
 process.env.DOCUMENTS_ENABLED = "true";
 
-const [{ buildBot }, { pool }] = await Promise.all([
+const [{ isDatabaseConfigured }, { buildBot }] = await Promise.all([
+  import("../src/config.js"),
   import("../src/telegram/bot.js"),
-  import("../src/db/client.js"),
 ]);
+
+assert.equal(isDatabaseConfigured, false, "Telegram unit tests must not use a live database");
 
 const OWNER_CHAT_ID = 4242;
 const OTHER_CHAT_ID = 9191;
@@ -161,7 +164,10 @@ bot.botInfo = {
   allows_users_to_create_topics: false,
   can_manage_bots: false,
   supports_join_request_queries: false,
-} satisfies UserFromGetMe;
+  supports_guest_queries: false,
+  needs_inline_query_location: false,
+  has_topic_sidebar: false,
+} satisfies BotFullInfo;
 
 try {
   await test("/start reaches its dedicated handler", async () => {
@@ -205,7 +211,10 @@ try {
     await bot.handleUpdate(update(11, OWNER_CHAT_ID, "/watch add AI research | Gemini, agents"));
     assert.match(replies[before] ?? "", /created for: gemini, agents/);
     await bot.handleUpdate(update(12, OWNER_CHAT_ID, "/watch list"));
-    assert.match(replies.at(-1) ?? "", /AI research: gemini, agents/);
+    const watchReply = replies.at(-1) ?? "";
+    assert.match(watchReply, /Your Active Topic Watches/);
+    assert.match(watchReply, /1\.\s+\S+\s+\*\*AI research\*\*/);
+    assert.match(watchReply, /gemini · agents/);
     await bot.handleUpdate(update(13, OWNER_CHAT_ID, "/watch remove AI research"));
     assert.match(replies.at(-1) ?? "", /removed/);
     assert.equal(genericMessages.length, 1);
@@ -290,6 +299,7 @@ try {
   });
 
   console.log(`\n${passed} Telegram command-routing tests passed`);
-} finally {
-  await pool.end();
+} catch (error) {
+  console.error("Telegram command-routing test failure:", error);
+  process.exitCode = 1;
 }

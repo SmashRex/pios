@@ -5,6 +5,7 @@ import { newsItems, newsSources } from "../db/schema.js";
 import { makeContentFingerprint } from "./feed-item-cleanup.js";
 import { fetchFeed } from "./fetch-feed.js";
 import { parseFeed, type FeedItem } from "./parse-feed.js";
+import { fetchHtmlIndex, parseHtmlIndex } from "./parse-html-index.js";
 import { SafeFetchError, type SafeFetchTextResponse } from "./safe-http-fetch.js";
 
 export const MAX_ITEMS_PER_CHECK = 50;
@@ -50,12 +51,15 @@ export async function checkSource(source: Source): Promise<CheckResult> {
     return { ...base, outcome: "failed", note };
   };
 
+  const useHtmlIndex = source.acquisitionMethod === "static_html_index";
   let res: SafeFetchTextResponse;
   try {
-    res = await fetchFeed(source.feedUrl, {
-      etag: source.etag,
-      lastModified: source.lastModified,
-    });
+    res = useHtmlIndex
+      ? await fetchHtmlIndex(source.feedUrl)
+      : await fetchFeed(source.feedUrl, {
+          etag: source.etag,
+          lastModified: source.lastModified,
+        });
   } catch (e) {
     return fail(
       `network error: ${e instanceof SafeFetchError ? e.message : "request failed"}`
@@ -76,7 +80,9 @@ export async function checkSource(source: Source): Promise<CheckResult> {
 
   let items: FeedItem[];
   try {
-    items = newestItems(parseFeed(res.body));
+    items = newestItems(
+      useHtmlIndex ? parseHtmlIndex(res.body, res.finalUrl, MAX_ITEMS_PER_CHECK) : parseFeed(res.body)
+    );
   } catch (e) {
     return fail(`could not read feed: ${(e as Error).message}`);
   }
@@ -108,6 +114,9 @@ export async function checkSource(source: Source): Promise<CheckResult> {
         publishedAt: item.publishedAt,
         contentHash: hash,
         foundAtSetup: isFirstCheck,
+        acquisitionMethod: source.acquisitionMethod || "rss_atom",
+        retrievalStatus: "retrieved",
+        evidenceStatus: item.summary ? "feed_summary" : "title_only",
       });
     } else if (known !== hash) {
       changedItems.push({ item, hash });

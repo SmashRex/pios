@@ -1,22 +1,32 @@
 # Personal Intelligence OS (PIOS)
 
-PIOS is intended to become private, single-owner, Telegram-first personal intelligence infrastructure. Its long-term purpose is to gather and assess information, connect it to the owner’s goals, preserve useful knowledge, identify opportunities, and support decisions. The checked-in implementation is an early local prototype—not the complete product and not a production deployment.
+PIOS is a private, single-owner, Telegram-first personal intelligence system built in TypeScript, Fastify, Grammy, and PostgreSQL (Drizzle ORM). Its purpose is to collect attributable feeds and owner documents, preserve reliable conversational context, and synthesize grounded intelligence briefs without inventing unsupported claims or actions.
 
 ## Current state
 
-**PARTIALLY IMPLEMENTED through Layers 1–10; NOT RUNTIME VERIFIED as a complete application.** PIOS contains a Fastify/TypeScript service, PostgreSQL/Drizzle, owner-gated Telegram, Gemini chat/briefs, SSRF-resistant RSS/Atom fetching, a persistent same-process scheduler for periodic feed checks and daily briefs, literal-keyword watches, optional Resend digest delivery, and opt-in local TXT/PDF/DOCX extraction/search. Reminders, retention, evidence verification, OCR, encrypted document storage, career/CV, jobs, scholarships and most roadmap features remain unimplemented.
-
-The owner has confirmed creating/configuring the bot and testing it locally. That confirmation does not establish that every bot command, webhook, database integration, or deployed environment works.
+- **MVP Layers 1–10 & partial Layer 12:** Implemented and exercised across offline unit suites, conversational/playbook/black-box test suites, and isolated Neon DB migrations (`0000`–`0011`, 17 schema tables).
+- **Live runtime verified components:** Fastify `/health` & `/health/db`, Grammy long polling (`TELEGRAM_MODE=polling`), owner authorization (`TELEGRAM_OWNER_CHAT_ID1`), duplicate-update suppression, PostgreSQL scheduler recovery/runs, stored RSS/Atom ingestion (`OpenAI news`, `Google DeepMind blog`, `NASA`, `WHO news`, `Node.js blog`, `TypeScript blog`, `BBC News Africa`, plus verified Nigerian replacement feeds `FMCIDE Nigeria` Tier 1 and `TechCabal` Tier 2; `NITDA` RSS is broken upstream after migrating to Next.js HTML).
+- **Remaining MVP work before V1:** Persistent reminders and retention/cleanup (**Layer 11**, unimplemented), automated disposable-DB CI runner, document encryption/OCR decisions, backup/restore drills, and claim-level verification (**Layer 12** / L6 hardening).
+- **Planned domains (V1–V3, Layers 13–25):** Career/CV/jobs, scholarships, policy-version diffing for Nigeria Intelligence, research library, LinkedIn, action queue, and proactive autonomy remain unimplemented (`planned` playbooks fail closed honestly).
 
 ## Local start
 
-1. Use Node.js 20.6 or newer (`process.loadEnvFile` is used); no repository `engines` field pins a version.
-2. Install the lockfile dependencies with `npm ci`.
-3. Copy `.env.example` to `.env`; replace credential/sample-DSN placeholders with values for a **development/test** PostgreSQL database, Telegram bot, owner chat, and Gemini project. The other non-secret settings are example defaults. Documents are disabled by default; Resend email is optional.
-4. Apply migrations only to the intended database: `npm run db:migrate`.
-5. Run `npm run dev`. The default Telegram mode is long polling. The app requires its configured database and provider values at startup.
+1. Use Node.js 20.6 or newer (`process.loadEnvFile()` is used).
+2. Install lockfile dependencies with `npm ci`.
+3. Copy `.env.example` to `.env` and set credentials for PostgreSQL (`DATABASE_URL`), Telegram (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_CHAT_ID1`, `TELEGRAM_WEBHOOK_SECRET`), and Gemini (`GEMINI_API_KEY1`). Keep `TELEGRAM_MODE=polling` unless operating behind a verified TLS webhook endpoint.
+4. Apply migrations to the target database: `npm run db:migrate`.
+5. Run `npm run dev`.
 
-See [local development](docs/06-local-development.md), [configuration](docs/07-configuration-and-environment.md), [Telegram](docs/09-telegram-integration.md), [scheduler](docs/13-scheduler-and-automation.md), and [document privacy](docs/15-cv-and-document-intelligence.md) before running integration scripts. Do not run database scripts against a production or unknown database.
+## Verification commands
+
+- **Typecheck & scripts lint:** `npm run lint`
+- **Offline unit & security suites (zero live DB/API):** `npm test`
+- **Offline intelligence, context & playbook gates (zero live DB/API):** `npm run test:intelligence`
+- **Offline black-box acceptance suite (zero live DB/API):** `npm run test:blackbox`
+- **Isolated DB persistence tests:** require BOTH `PIOS_ALLOW_DB_TESTS=true` and an explicit disposable `PIOS_TEST_DATABASE_URL` (refuses live `neondb`): `npm run test:db`
+- **Production TypeScript build:** `npm run build`
+
+See [testing & QA](docs/21-testing-and-quality-assurance.md) and [configuration](docs/07-configuration-and-environment.md) for isolation rules.
 
 ## Documentation
 
@@ -29,10 +39,8 @@ See [local development](docs/06-local-development.md), [configuration](docs/07-c
 - [Security/privacy](docs/20-security-and-privacy.md) · [Testing](docs/21-testing-and-quality-assurance.md) · [Deployment/operations](docs/22-deployment-and-operations.md) · [Development status](docs/23-development-status.md) · [Technical decisions](docs/24-technical-decisions.md)
 - [Handover](HANDOVER.md) · [Changelog](CHANGELOG.md)
 
-The root-level [comprehensive audit](PIOS_COMPREHENSIVE_PROJECT_AUDIT.md) is a historical point-in-time report and has intentionally not been rewritten. For the current infrastructure implementation and verification boundary, see [implementation report](PIOS_INFRASTRUCTURE_IMPLEMENTATION_REPORT.md) and the maintained topic documents above.
-
-As of 2026-12-26, the documentation baseline files in this workspace are untracked and have not been staged; see [repository structure](docs/05-repository-structure.md). They will not be shared through Git until intentionally added and committed.
+The root-level `PIOS_*.md` reports are historical point-in-time snapshots and have been preserved unmodified.
 
 ## Source of truth
 
-Actual source code determines implemented behavior; schema and migrations determine database structure; reproducible tests determine tested behavior; package/config files determine the installed stack. Product and roadmap documents define intended future behavior. Historical reports are context only. See the maintenance checklist in [technical decisions](docs/24-technical-decisions.md).
+Application source code (`src/`), Drizzle schema/migrations (`src/db/schema.ts`, `drizzle/`), reproducible test scripts (`scripts/`), and active playbooks (`playbooks/`) are authoritative for implemented behavior.

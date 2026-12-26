@@ -2,6 +2,7 @@ import type { Context } from "grammy";
 import { db } from "../db/client.js";
 import { telegramMessages } from "../db/schema.js";
 import { isOverlapped } from "./track-overlapping-messages.js";
+import { toTelegramHtml } from "../intelligence/interaction/response-formatter.js";
 
 // Saves an incoming message. Returns false if it was already stored (a duplicate).
 export async function saveIncoming(ctx: Context): Promise<boolean> {
@@ -30,7 +31,7 @@ export async function saveIncoming(ctx: Context): Promise<boolean> {
 export async function replyAndStore(
   ctx: Context,
   text: string,
-  options: { disableLinkPreview?: boolean } = {}
+  options: { disableLinkPreview?: boolean; plainText?: boolean } = {}
 ) {
   const incomingMessageId = ctx.message?.message_id;
   const chatId = ctx.chat?.id;
@@ -38,7 +39,7 @@ export async function replyAndStore(
     incomingMessageId && chatId && isOverlapped(chatId, incomingMessageId)
   );
 
-  const sent = await ctx.reply(text, {
+  const baseOptions = {
     ...(options.disableLinkPreview ? { link_preview_options: { is_disabled: true } } : {}),
     ...(quote && incomingMessageId
       ? {
@@ -48,7 +49,21 @@ export async function replyAndStore(
           },
         }
       : {}),
-  });
+  };
+
+  let sent;
+  if (options.plainText || !text.includes("**")) {
+    sent = await ctx.reply(text, baseOptions);
+  } else {
+    try {
+      sent = await ctx.reply(toTelegramHtml(text), {
+        ...baseOptions,
+        parse_mode: "HTML",
+      });
+    } catch {
+      sent = await ctx.reply(text.replace(/\*\*([^*\n]+)\*\*/g, "$1"), baseOptions);
+    }
+  }
 
   await db
     .insert(telegramMessages)

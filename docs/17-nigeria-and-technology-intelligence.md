@@ -2,17 +2,11 @@
 
 ## Existing state
 
-**SCAFFOLDED only.** The generic RSS pipeline can store any configured feed; brief categories include `Nigeria`, `Tech`, and related subjects; an NITDA feed appears in `scripts/add-test-news-sources.ts`. That script is named as a test-source helper, not a verified production source configuration. There is no Nigeria-specific data model, government change detector, regulatory timeline, policy monitor or source verification.
+- **Nigerian AI, tech & ecosystem news (`ACTIVE` via `news-intelligence`):** Natural-language queries such as *"What is happening in Nigeria AI space"* route deterministically to `GET_CATEGORY_NEWS` (`news-intelligence:active`), querying stored feeds with regional Nigeria anchoring (`stored-news-search.ts`) and returning matching stories plus an explicit sparse-coverage disclosure when local matches are `<= 2`.
+- **Feed sources:** Live verification confirmed that `NITDA` (`https://nitda.gov.ng/feed/`) no longer serves RSS/Atom XML (`unexpected response content type` due to its Next.js HTML `/media/news` migration). Verified live XML feeds **FMCIDE Nigeria** (`https://fmcide.gov.ng/feed/`, Tier 1 official supervising ministry) and **TechCabal** (`https://techcabal.com/feed/`, Tier 2 reputable press) were verified with `fetchFeed` + `parseFeed` and added to `scripts/add-test-news-sources.ts` and `news_sources`.
+- **Policy-version tracking (`PLANNED` via `nigeria-intelligence`):** Regulatory draft/version diffing and circular lifecycle comparison (`GET_NIGERIA_TECH_INFORMATION`) remain **PLANNED** and fail closed cleanly.
 
-## Planned monitoring
+## Planned monitoring (Layer 20, V2)
 
-- Nigerian technology ecosystem, NITDA, digital transformation, policy/regulation, infrastructure, funding and programmes.
-- Explicit source registry separating government primary sources, regulators, reputable local press and community sources.
-- Preserve original circular/policy text, publication/effective dates, issuing body, jurisdiction and retrieval/version history.
-- Distinguish proposed consultation, announcement, draft, enacted rule, commencement and amendment. Do not collapse “reported” and “in force.”
-- Compare document versions and identify changed clauses with source passages; require review for consequential legal/policy interpretation.
-- Explain impact as a possibility, cite primary source and flag ambiguity; not legal advice.
-
-## Dependencies and tests
-
-Depends on source/evidence pipeline, canonical and semantic change detection, scheduler, language/date normalization and provenance. Test stale/updated official docs, conflicting reports, version diffs, false positive changes and announced versus effective date. Do not call a generic Nigeria category proof of this layer.
+- Preserve original circular/policy text, publication/effective dates, issuing body (`NITDA`, `FMCIDE`, `NDPC`, `CBN`, `NCC`), jurisdiction, and version history.
+- Distinguish consultation, draft, enacted rule, commencement, and amendment with clause-level diffs and primary-source citations.

@@ -1,60 +1,58 @@
 # PIOS 25-Layer Roadmap
 
-The original phase grouping and layer names are preserved. **PLANNED** scope is not current implementation. Current code through Layer 7 is partial and not wholly runtime verified. See [dependencies](#cross-layer-dependencies) and the [status legend](23-development-status.md).
+Original phase groupings (MVP L1–12, V1 L13–19, V2 L20–24, V3 L25) remain intact. **PLANNED** scope is not current implementation; planned domain playbooks fail closed with explicit capability disclosures.
 
 ## MVP — Layers 1–12
 
 | # | Layer | Objective and expected functionality | Dependencies / data / integrations | Acceptance criteria | Current status |
 |---:|---|---|---|---|---|
-| 1 | Foundation: Fastify, configuration and logging | Reliable process startup, validated config, request/error logging, health and shutdown. | Node/TypeScript, Fastify, Zod, Pino. | Invalid config fails without leaking values; health behavior and graceful shutdown tested. | **PARTIALLY IMPLEMENTED; shutdown path added, production lifecycle NOT RUNTIME VERIFIED** |
-| 2 | Database: PostgreSQL, Drizzle and migrations | Durable schema, reproducible migrations, ownership and backup plan. | PostgreSQL, Drizzle, migration journal. | Fresh isolated DB migrates; constraints/rollback and restore procedure verified. | **PARTIALLY IMPLEMENTED; additive 0007 applied to owner-confirmed dev/test DB; no backup/restore verification** |
-| 3 | Telegram I/O | Owner-gated incoming/outgoing messages, polling/webhook, safe duplicate handling. | Grammy, owner identity, message persistence. | Local tests for owner gate, duplicate update, webhook secret and outgoing persistence. | **PARTIALLY IMPLEMENTED; routing/owner/duplicate/document tests pass; live new commands NOT RUNTIME VERIFIED** |
-| 4 | Memory: messages/entities | Resolve replies and preserve useful entity context. | Telegram messages, entity links; future profile/memory entities. | Reply context is correct, owner-scoped, retained/deleted by policy. | **PARTIALLY IMPLEMENTED** |
-| 5 | AI layer: provider abstraction, Gemini, prompts | Provider-independent task API, model catalogue/policy, validated prompts/results. | Provider adapters, capability metadata, usage controls. | Features request tasks/capabilities; provider switch needs no feature rewrite; schema failures handled. | **PARTIALLY IMPLEMENTED; explicit Gemini task preferences added; still Gemini-only and quota policy incomplete** |
-| 6 | Research engine: sources, collection, deduplication and evidence | Collect attributable sources and preserve evidence/provenance. | Sources/items and eventual evidence records; RSS/Atom/web integrations. | Repeatable fetch, canonical/semantic dedup tests, edits tracked, source evidence retained. | **PARTIALLY IMPLEMENTED; scheduled RSS/Atom collection and keyword matching; no claim-level verification or semantic dedup** |
-| 7 | Intelligence briefs: daily briefs and topic watchers | On-demand/scheduled evidence-backed briefs and subscriptions. | News items, owner interests, AI, Telegram; scheduler from L8. | Brief references source evidence; schedules/reuse are idempotent; watchers can be managed. | **PARTIALLY IMPLEMENTED; scheduled stored-news briefs and owner-managed keyword watches; no live search or claim verification** |
-| 8 | Scheduler: persistent jobs, retries and background tasks | Durable and recoverable time-based work. | Jobs/attempts/leases, PostgreSQL, worker process. | Restart recovery, concurrent claim safety, retry caps, timezone and failure visibility tested. | **PARTIALLY IMPLEMENTED; PostgreSQL leases, SKIP LOCKED claims, bounded retries, run history, recurrence and shutdown; one in-process worker** |
-| 9 | Email: Resend and email digests | Optional owner-approved email delivery of briefs. | Resend provider, delivery preferences and templates. | Verified recipient, retry/idempotency, unsubscribe/disable and preview tests. | **PARTIALLY IMPLEMENTED; optional Resend plain-text delivery/outbox; credentials/recipient and live delivery not verified** |
-| 10 | Documents: uploads, extraction and search | Securely ingest, index and retrieve owner documents. | Document metadata, private storage, parser/OCR, search. | Type/size validation, malware/content risks, deletion and retrieval tested. | **PARTIALLY IMPLEMENTED; owner-only TXT/text-PDF/DOCX extraction, DB text search and deletion; disabled by default, no OCR/encryption** |
-| 11 | Reminders, retention and cleanup | Persistent reminders and data lifecycle enforcement. | Jobs, reminder/retention schema, timezone rules. | Due reminders survive restart; edits/cancel/deletion and retention tests pass. | **NOT IMPLEMENTED; PLANNED** |
-| 12 | Hardening: testing, security and deployment | Safe operations, CI, recovery, privacy and secure deployment. | Prior layers and operational environment. | Security review, test gates, backup restore, secrets rotation and deployment runbook. | **PARTIALLY IMPLEMENTED; NOT RUNTIME VERIFIED** |
+| 1 | Foundation: Fastify, configuration and logging | Reliable startup, validated config, logging, health endpoints, graceful shutdown. | Node/TypeScript, Fastify, Zod, Pino. | Invalid config fails without leaking values; health checks and graceful shutdown tested. | **IMPLEMENTED; locally & live verified (`/health`, `polling`)** |
+| 2 | Database: PostgreSQL, Drizzle and migrations | Durable schema, reproducible migrations (`0000`–`0011`), ownership and backup plan. | PostgreSQL, Drizzle, migration journal. | Fresh isolated DB migrates; constraints, guardrails, and backup/restore verified. | **IMPLEMENTED (17 tables, `0000`–`0011` applied); backup/restore & disposable CI DB remaining** |
+| 3 | Telegram I/O | Owner-gated I/O (`TELEGRAM_OWNER_CHAT_ID1`), polling/webhook, duplicate suppression, delivery status telemetry. | Grammy, owner identity, message persistence. | Owner gate, duplicate guard, webhook secret, slash routing, and `delivery_status` updates pass. | **IMPLEMENTED; locally & live polling verified (webhook TLS external)** |
+| 4 | Memory: messages/entities & conversation context | Resolve explicit replies, preserve entity/message context (`telegram_message_contexts`) and style preferences (`conversation_context`). | `telegram_messages`, `telegram_message_entity_links`, `conversation_context`, `telegram_message_contexts`. | Explicit replies, FIFO chat concurrency, restart recovery, and style persistence tested. | **IMPLEMENTED for conversational/news/doc context; long-term profile memory & retention remaining** |
+| 5 | AI layer: provider abstraction, Gemini, prompts & orchestrator | Task-based Gemini adapter (`GEMINI_API_KEY1`), deterministic-first intent resolver, active/planned playbook registry, programmatic quality gates. | `src/ai/`, `src/intelligence/`, `prompts/`, `playbooks/`, `toolbox/`. | Task routing, schema validation, quality gates, and honest unsupported-feature degradation tested. | **IMPLEMENTED (Gemini adapter & orchestrator); RPM enforcement & multi-provider switch remaining** |
+| 6 | Research engine: sources, collection, deduplication and evidence | Collect attributable RSS/Atom feeds via SSRF boundary and match stored news precisely. | `news_sources`, `news_items`, `safe-http-fetch.ts`, `stored-news-search.ts`. | SSRF checks, canonical dedup, word-boundary search ranking, and feed health verified. | **PARTIALLY IMPLEMENTED; RSS/Atom + word-boundary search working (`FMCIDE`/`TechCabal` added); semantic dedup & claim-level evidence remaining** |
+| 7 | Intelligence briefs: daily briefs and topic watchers | On-demand/scheduled stored-news briefs, contextual follow-ups/links, and literal topic watchers. | News items, Gemini brief selection, Telegram, scheduler. | Brief reuse, numbered story follow-ups, canonical URL lookup, and watcher commands verified. | **IMPLEMENTED for stored-news briefs & literal watches; scheduled watcher delivery verification pending fresh post-watch matches** |
+| 8 | Scheduler: persistent jobs, retries and background tasks | Durable time-based jobs (`collect_news`, `daily_brief`) with PostgreSQL leases, `SKIP LOCKED`, retries, run history. | `scheduler_jobs`, `scheduler_job_runs`, `scheduled_deliveries`. | Concurrency, retries, lease-expiration recovery, and `Africa/Lagos` daily recurrence verified. | **IMPLEMENTED; in-process worker + lease recovery verified live; operator retry/cancel UI remaining** |
+| 9 | Email: Resend and email digests | Optional owner-approved email delivery of briefs. | Resend HTTP adapter, optional config. | Idempotent adapter request and safe disable behavior tested with mocked HTTP. | **PARTIALLY IMPLEMENTED; mocked transport verified, live email delivery untested** |
+| 10 | Documents: uploads, extraction and search | Secure opt-in (`DOCUMENTS_ENABLED`) TXT/PDF/DOCX ingestion, SHA-256 dedup, phrase search, UUID deletion. | `documents`, PDF/DOCX parsers, Telegram file downloader. | Type/size/spoof rejection, extraction, DB storage/search/delete pass tests. | **PARTIALLY IMPLEMENTED; disabled by default; encryption, OCR & malware scan remaining** |
+| 11 | Reminders, retention and cleanup | Persistent reminders (`Africa/Lagos`/owner TZ) and data lifecycle retention/cleanup jobs. | Scheduler, reminder schema/handlers, retention policies. | Due reminders survive restart; edit/cancel/delete and automated retention cleanup pass. | **NOT IMPLEMENTED; PLANNED (highest priority remaining MVP gap)** |
+| 12 | Hardening: testing, security and deployment | Test isolation, CI gates, SSRF boundary, telemetry, DB hygiene, backup/restore, deployment runbook. | `test-db-guard.ts`, offline/black-box suites, security controls. | Zero-live-DB unit/black-box gates pass; disposable CI DB, DB hygiene & deployment pending. | **PARTIALLY IMPLEMENTED; test isolation & black-box acceptance complete; CI DB, DB cleanup & prod runbook remaining** |
 
-## V1 — Career Intelligence, Layers 13–19
+## Remaining MVP Completion Plan (Layers 1–12 before V1)
 
-| # | Layer | Objective and expected functionality | Key data/integrations | Acceptance criteria | Current status |
-|---:|---|---|---|---|---|
-| 13 | Career Profile | Owner-approved master skills/experience/education/project evidence with provenance and history. | Profile, evidence, source documents. | Every claim links to owner-confirmed evidence; edit/export/delete works. | **NOT IMPLEMENTED; PLANNED** |
-| 14 | GitHub integration + CV health check | Connect authorized repositories for verifiable project/activity evidence and assess owner-provided CV versions for evidence-backed quality and target-role fit. | GitHub OAuth/API, repository snapshots, owner-approved CV/profile evidence; optional target job description. | Explicit GitHub permissions/revocation; CV findings cite CV/profile/job evidence, expose uncertainty, and never invent claims or promise ATS outcomes; owner reviews the read-only report. | **NOT IMPLEMENTED; PLANNED** |
-| 15 | Job Sources | Poll configured job boards/feeds, normalize and deduplicate vacancies. | Job source/item tables and source adapters. | Preserve original listing; detect edits/expiry; respect source terms. | **NOT IMPLEMENTED; PLANNED** |
-| 16 | Job Matching | Compare job requirements with evidence-backed profile and alerts. | Job requirement extraction, match rationale, preferences. | Explain evidence per match, uncertainty and gaps; no invented skills. | **NOT IMPLEMENTED; PLANNED** |
-| 17 | CV Intelligence | Tailor reviewed CV versions and produce DOCX/PDF outputs. | Profile/document provenance, extraction, renderers, approvals. | Every generated claim traces to evidence; preserve original; human approval; output validation. | **NOT IMPLEMENTED; PLANNED** |
-| 18 | Application Tracker | Track saved roles, application status, follow-ups and outcomes. | Applications, job links, reminders. | Owner can create/update/archive; reminders are idempotent and auditable. | **NOT IMPLEMENTED; PLANNED** |
-| 19 | Scholarship Intelligence | Discover awards/programmes, assess eligibility and deadlines. | Opportunity records, criteria, evidence, reminders. | Eligibility states evidence/unknowns; dates/source are traceable; no false eligibility claim. | **NOT IMPLEMENTED; PLANNED** |
+1. **Owner-approved DB hygiene:** Disable dead `NITDA` source (`https://nitda.gov.ng/feed/`), drop unused empty `conversation_contexts` table, and clean legacy synthetic `chat_id = 4242` `playbook_executions` rows.
+2. **Layer 11 implementation (Reminders & Retention):**
+   - Schema/migration for `reminders` (due timestamp, owner timezone, recurrence, idempotent delivery key, status) and configurable retention windows.
+   - Register persistent `deliver_reminders` and `run_retention_cleanup` handlers in `src/scheduler/jobs.ts`.
+   - Implement active `reminder-management` intent/playbook/slash commands (`/remind`, list/cancel/snooze) and isolated DB tests.
+3. **Layer 6 & 7 operational hardening:** Enforce Gemini per-minute (RPM) tracking alongside daily quotas; add `playbook_executions` inspection summary or `/system` stats; verify live `topic_watcher_matches` triggering cleanly on fresh Nigeria/AI feed cycles.
+4. **Layer 12 release readiness:** Dedicated disposable PostgreSQL URL for `npm run test:db` in CI, backup/restore rehearsal, live end-to-end Telegram acceptance check on latest changes, and document encryption/OCR policy review.
 
-## V2 — Advanced Intelligence, Layers 20–24
+## V1 — Career Intelligence, Layers 13–19 (NOT IMPLEMENTED; PLANNED)
 
-| # | Layer | Objective and expected functionality | Key data/integrations | Acceptance criteria | Current status |
-|---:|---|---|---|---|---|
-| 20 | Nigeria Intelligence | Monitor Nigerian tech, government, policy, NITDA and digital infrastructure changes. | Verified official/local source registry, changes/evidence. | Preserve versions and links; distinguish proposal from enacted policy. | **SCAFFOLDED; PLANNED** |
-| 21 | Research Library | Discover papers, store notes/evidence, search and synthesize topics. | Paper metadata, source snapshots, search/index. | Search results cite source passages; dedup and retraction/correction process. | **NOT IMPLEMENTED; PLANNED** |
-| 22 | Opportunity Radar | Surface projects, grants, competitions and build ideas tied to goals. | Opportunity/evidence and goal/profile links. | Explain relevance, status, prerequisites and dates with source evidence. | **SCAFFOLDED; PLANNED** |
-| 23 | LinkedIn Intelligence | Optional, compliant career-network intelligence. | Approved integrations/data source and consent. | Document platform terms, data access, privacy, revocation; no scraping assumptions. | **NOT IMPLEMENTED; PLANNED; DECISION REQUIRED** |
-| 24 | Action Intelligence | Prioritized action queue, weekly review and genuine skill gaps. | Goals, tasks, evidence, applications, schedule. | Every recommendation has provenance, effort/priority rationale and owner control. | **NOT IMPLEMENTED; PLANNED** |
+| # | Layer | Objective and expected functionality | Current status |
+|---:|---|---|---|
+| 13 | Career Profile | Owner-approved master profile evidence store with provenance/history. | **NOT IMPLEMENTED; PLANNED** |
+| 14 | GitHub integration + CV health check | Read-only repo/CV evidence assessment without claim invention. | **NOT IMPLEMENTED; PLANNED** |
+| 15 | Job Sources | Poll/normalize/deduplicate job boards. | **NOT IMPLEMENTED; PLANNED** |
+| 16 | Job Matching | Evidence-backed requirement/gap comparison. | **NOT IMPLEMENTED; PLANNED** |
+| 17 | CV Intelligence | Evidence-traced tailored DOCX/PDF generation with owner approval. | **NOT IMPLEMENTED; PLANNED** |
+| 18 | Application Tracker | Track applications, status, and idempotent follow-up reminders. | **NOT IMPLEMENTED; PLANNED** |
+| 19 | Scholarship Intelligence | Official-page-verified scholarship discovery & eligibility checks (`scholarship-intelligence` playbook fails closed). | **NOT IMPLEMENTED; PLANNED** |
 
-## V3 — Layer 25
+## V2 — Advanced Intelligence, Layers 20–24 (PLANNED)
 
-| # | Layer | Objective and expected functionality | Dependencies | Acceptance criteria | Current status |
-|---:|---|---|---|---|---|
-| 25 | Proactive Intelligence and Autonomy | Detect events, plan bounded actions and notify/request approval. | Scheduler, evidence, policy/permissions, audit trail, all domain layers. | No consequential action without explicit approval; safe retries, budgets, undo and audit. | **NOT IMPLEMENTED; PLANNED** |
+| # | Layer | Objective and expected functionality | Current status |
+|---:|---|---|---|
+| 20 | Nigeria Intelligence | Policy version history, draft vs enacted status diffing for NITDA/FMCIDE/NDPC/CBN/NCC (`nigeria-intelligence` playbook fails closed for versioning; current Nigerian AI/tech news queries route to active `news-intelligence`). | **NEWS ROUTED TO ACTIVE SEARCH; POLICY DIFFING PLANNED** |
+| 21 | Research Library | External paper discovery, DOI resolution, indexed passages (`research-library` planned; active `research-methodology` discloses stored-only evidence). | **NOT IMPLEMENTED; PLANNED** |
+| 22 | Opportunity Radar | Goal-linked grants/projects/competitions discovery. | **SCAFFOLDED; PLANNED** |
+| 23 | LinkedIn Intelligence | Compliant optional integration pending platform decision. | **NOT IMPLEMENTED; PLANNED** |
+| 24 | Action Intelligence | Prioritized weekly review and evidence-linked action queue. | **NOT IMPLEMENTED; PLANNED** |
 
-## Cross-layer dependencies
+## V3 — Layer 25 (NOT IMPLEMENTED; PLANNED)
 
-- L1–L3 underpin every user-facing workflow.
-- L4 memory requires ownership/retention rules before personal document/profile content.
-- L5 must become provider/capability based before task-specific AI expansion.
-- L6 source provenance feeds L7 briefs, L19 opportunities, L20 policy monitoring and L21 research.
-- L8 is needed for scheduled L7/9/11/15/19/20/21/24/25 work.
-- **Implementation priority:** the feed/article SSRF boundary is now implemented and deterministically tested, and scheduler/document persistence tests ran against the owner-confirmed dev/test database before Layer 8 was wired. Keep CI isolation, security review and recovery testing as continuing gates; layer numbering does not override them. See [security](20-security-and-privacy.md), [testing](21-testing-and-quality-assurance.md), and [development status](23-development-status.md).
-- L10 document provenance and L13 profile evidence are prerequisites for safe L17 CV tailoring.
-- L12 security/testing/recovery should advance continuously, not be postponed until all features are built.
-- L25 depends on explicit approval gates across every action-producing layer.
+| # | Layer | Objective and expected functionality | Current status |
+|---:|---|---|---|
+| 25 | Proactive Intelligence and Autonomy | Bounded event-driven planning with explicit approval gates, budgets, undo, and audit trail. | **NOT IMPLEMENTED; PLANNED** |

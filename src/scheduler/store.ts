@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { nextDailyInstant } from "./clock.js";
+import { nextDailyInstant, nextWeeklyInstant } from "./clock.js";
 import { safeOperationalError } from "./safe-error.js";
 import { JobExecutionError, type SchedulerJob } from "./types.js";
 
@@ -8,7 +8,7 @@ type JobRow = {
   id: string;
   kind: string;
   payload: Record<string, unknown>;
-  schedule_type: "once" | "interval" | "daily";
+  schedule_type: "once" | "interval" | "daily" | "weekly";
   interval_seconds: number | null;
   local_time: string | null;
   time_zone: string | null;
@@ -60,6 +60,47 @@ export async function enqueueRecurringJobs(options: {
       'daily_brief', '{}'::jsonb, 'pending', ${firstDailyRun},
       'daily', ${options.dailyBriefTime}, ${options.timeZone}, 0, 5,
       'system:daily-brief'
+    )
+    ON CONFLICT (idempotency_key) DO NOTHING
+  `);
+
+  const weeklyDay = 0; // Sunday 18:00 local time (configurable via email_preferences)
+  const weeklyTime = "18:00";
+  const firstWeeklyRun = nextWeeklyInstant(weeklyDay, weeklyTime, options.timeZone, now);
+  await db.execute(sql`
+    INSERT INTO scheduler_jobs (
+      kind, payload, status, run_at, schedule_type, interval_seconds, local_time, time_zone,
+      attempts, max_attempts, idempotency_key
+    )
+    VALUES (
+      'weekly_digest', '{}'::jsonb, 'pending', ${firstWeeklyRun},
+      'weekly', ${weeklyDay}, ${weeklyTime}, ${options.timeZone}, 0, 5,
+      'system:weekly-digest'
+    )
+    ON CONFLICT (idempotency_key) DO NOTHING
+  `);
+
+  await db.execute(sql`
+    INSERT INTO scheduler_jobs (
+      kind, payload, status, run_at, schedule_type, interval_seconds,
+      attempts, max_attempts, idempotency_key
+    )
+    VALUES (
+      'deliver_reminders', '{}'::jsonb, 'pending', ${now},
+      'interval', 60, 0, 5, 'system:deliver-reminders'
+    )
+    ON CONFLICT (idempotency_key) DO NOTHING
+  `);
+
+  const firstRetentionRun = nextDailyInstant("03:15", options.timeZone, now);
+  await db.execute(sql`
+    INSERT INTO scheduler_jobs (
+      kind, payload, status, run_at, schedule_type, local_time, time_zone,
+      attempts, max_attempts, idempotency_key
+    )
+    VALUES (
+      'run_retention_cleanup', '{}'::jsonb, 'pending', ${firstRetentionRun},
+      'daily', '03:15', ${options.timeZone}, 0, 5, 'system:retention-cleanup'
     )
     ON CONFLICT (idempotency_key) DO NOTHING
   `);
@@ -164,6 +205,12 @@ export async function finishJob(job: SchedulerJob, workerId: string): Promise<vo
       throw new JobExecutionError("Daily schedule is missing its local time or timezone", false);
     }
     nextRun = nextDailyInstant(job.localTime, job.timeZone, now);
+  } else if (job.scheduleType === "weekly") {
+    if (!job.localTime || !job.timeZone) {
+      throw new JobExecutionError("Weekly schedule is missing its local time or timezone", false);
+    }
+    const dayOfWeek = typeof job.intervalSeconds === "number" ? job.intervalSeconds : 0;
+    nextRun = nextWeeklyInstant(dayOfWeek, job.localTime, job.timeZone, now);
   }
 
   await db.transaction(async (tx) => {

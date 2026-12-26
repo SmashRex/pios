@@ -6,6 +6,11 @@ import { handleTextMessage } from "./handle-text-message.js";
 import { finishWorkingOnMessage, startWorkingOnMessage } from "./track-overlapping-messages.js";
 import { sequentialize } from "@grammyjs/runner";
 import { getBrief } from "../brief/get-brief.js";
+import {
+  briefItemToContextItem,
+  defaultContextStore,
+} from "../intelligence/interaction/context-resolver.js";
+import { formatWatchListResponse } from "../intelligence/interaction/response-formatter.js";
 import { linkMessageToEntity } from "./message-entity-links.js";
 import { downloadTelegramFile } from "../documents/download-telegram-file.js";
 import { MAX_DOCUMENT_BYTES } from "../documents/extract-document.js";
@@ -20,6 +25,14 @@ import {
   deleteTopicWatcher,
   listTopicWatchers,
 } from "../news/topic-watchers.js";
+import { formatReminderLocalTime, parseReminderRequest } from "../reminders/reminder-parser.js";
+import {
+  cancelReminder,
+  completeReminder,
+  createReminder,
+  findReminderByReference,
+  listReminders,
+} from "../reminders/reminder-store.js";
 
 type StoredReply = { chat: { id: number }; message_id: number };
 type ReplyAndStore = (
@@ -59,7 +72,7 @@ function parseTelegramCommand(text: string): TelegramCommand | null {
 export function buildBot(overrides: Partial<BotDependencies> = {}) {
   const deps: BotDependencies = {
     token: config.TELEGRAM_BOT_TOKEN,
-    ownerChatId: config.TELEGRAM_OWNER_CHAT_ID,
+    ownerChatId: config.TELEGRAM_OWNER_CHAT_ID1,
     saveIncoming,
     replyAndStore,
     handleTextMessage,
@@ -77,7 +90,7 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
     downloadDocument: downloadTelegramFile,
     ...overrides,
   };
-  const bot = new Bot(deps.token);
+  const bot = new Bot(deps.token || "000000:NOT_CONFIGURED");
 
   // 1. Only the owner's chat may use the bot. Everyone else is ignored.
   bot.use(async (ctx, next) => {
@@ -160,6 +173,32 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
             entityType: "brief",
             entityId: brief.briefId,
           });
+          const briefItems = await defaultContextStore.loadBriefItems(brief.briefId).catch(() => []);
+          if (briefItems.length > 0 && defaultContextStore.saveMessageContext) {
+            await defaultContextStore
+              .saveMessageContext({
+                chatId: sent.chat.id,
+                messageId: sent.message_id,
+                replyToMessageId: ctx.message.message_id,
+                contextType: "morning_brief",
+                query: hours === 24 ? "morning brief" : `news brief (${hours}h)`,
+                briefId: brief.briefId,
+                items: briefItems.map(briefItemToContextItem),
+              })
+              .catch(() => {});
+          }
+          await defaultContextStore
+            .upsert(sent.chat.id, {
+              lastBriefId: brief.briefId,
+              lastBriefMessageId: sent.message_id,
+              lastIntent: "GET_GENERAL_NEWS_BRIEF",
+              lastPlaybookId: "news-intelligence",
+              lastStoryPosition: null,
+              lastStoryNewsItemId: null,
+              lastStoryTitle: null,
+              lastStoryUrl: null,
+            })
+            .catch(() => {});
         }
         return sent;
       } catch (e) {
@@ -173,12 +212,21 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
       if (action === "list") {
         try {
           const watchers = await deps.listTopicWatchers();
-          return deps.replyAndStore(
-            ctx,
-            watchers.length
-              ? watchers.map((watcher) => `${watcher.name}: ${watcher.keywords.join(", ")}`).join("\n")
-              : "No topic watches are configured. Add one with /watch add name | keyword1, keyword2."
-          );
+          const sent = await deps.replyAndStore(ctx, formatWatchListResponse(watchers));
+          if (defaultContextStore.saveMessageContext && sent?.chat?.id && sent?.message_id) {
+            await defaultContextStore
+              .saveMessageContext({
+                chatId: sent.chat.id,
+                messageId: sent.message_id,
+                replyToMessageId: ctx.message.message_id,
+                contextType: "watch_list",
+                query: "topic watches",
+                briefId: null,
+                items: [],
+              })
+              .catch(() => {});
+          }
+          return sent;
         } catch {
           return deps.replyAndStore(ctx, "I couldn't read topic watches right now. Please try again later.");
         }
@@ -250,10 +298,68 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
       }
     }
 
+    if (command.name === "remind") {
+      const args = command.args.trim();
+      if (!args || args.toLowerCase() === "list") {
+        const items = await listReminders(ctx.chat.id);
+        if (items.length === 0) {
+          return deps.replyAndStore(ctx, "You have no active reminders. Create one with e.g. `/remind Submit scholarship tomorrow at 9am`.");
+        }
+        const lines = items.map(
+          (r, i) =>
+            `${i + 1}. **${r.title}** — ${formatReminderLocalTime(r.dueAt, r.timeZone)} (${r.timeZone})${r.recurrence !== "none" ? ` · ${r.recurrence}` : ""}`
+        );
+        return deps.replyAndStore(ctx, `**⏰ Active Reminders**\n\n${lines.join("\n")}`);
+      }
+      const doneMatch = /^(?:done|complete)\s+(.+)$/i.exec(args);
+      if (doneMatch) {
+        const num = Number.parseInt(doneMatch[1]!, 10);
+        const found = await findReminderByReference(ctx.chat.id, {
+          position: Number.isInteger(num) ? num : null,
+          query: Number.isInteger(num) ? null : doneMatch[1]!.trim(),
+        });
+        if (found.status !== "resolved") {
+          return deps.replyAndStore(ctx, "I couldn't uniquely identify that reminder. Run `/remind list` to check numbers.");
+        }
+        const completed = await completeReminder(ctx.chat.id, found.reminder.id);
+        return deps.replyAndStore(ctx, completed ? `Reminder "${completed.title}" marked complete.` : "Could not complete reminder.");
+      }
+      const cancelMatch = /^(?:cancel|remove|delete)\s+(.+)$/i.exec(args);
+      if (cancelMatch) {
+        const num = Number.parseInt(cancelMatch[1]!, 10);
+        const found = await findReminderByReference(ctx.chat.id, {
+          position: Number.isInteger(num) ? num : null,
+          query: Number.isInteger(num) ? null : cancelMatch[1]!.trim(),
+        });
+        if (found.status !== "resolved") {
+          return deps.replyAndStore(ctx, "I couldn't uniquely identify that reminder. Run `/remind list` to check numbers.");
+        }
+        const cancelled = await cancelReminder(ctx.chat.id, found.reminder.id);
+        return deps.replyAndStore(ctx, cancelled ? `Reminder "${cancelled.title}" cancelled.` : "Could not cancel reminder.");
+      }
+      const parsed = parseReminderRequest(args, { defaultTimeZone: config.OWNER_TIME_ZONE });
+      if (parsed.ambiguous || !parsed.dueAt || !parsed.title) {
+        return deps.replyAndStore(ctx, parsed.clarificationQuestion ?? "When should I remind you?");
+      }
+      const saved = await createReminder({
+        chatId: ctx.chat.id,
+        title: parsed.title,
+        dueAt: parsed.dueAt,
+        timeZone: parsed.timeZone,
+        recurrence: parsed.recurrence,
+        urgency: parsed.urgency,
+        notifyVia: parsed.notifyVia,
+      });
+      return deps.replyAndStore(
+        ctx,
+        `⏰ Reminder saved: **${saved.title}**\nDue: ${formatReminderLocalTime(saved.dueAt, saved.timeZone)} (${saved.timeZone})${saved.recurrence !== "none" ? `\nRepeats: ${saved.recurrence}` : ""}`
+      );
+    }
+
     const unsupported = command.name ? `/${command.name}` : `/${command.args}`;
     return deps.replyAndStore(
       ctx,
-      `I don't recognize ${unsupported}. Supported commands are /start, /brief [hours] (1-168), /watch, /docsearch and /docdelete.`
+      `I don't recognize ${unsupported}. Supported commands are /start, /brief [hours] (1-168), /watch, /remind, /docsearch and /docdelete.`
     );
   });
 

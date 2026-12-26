@@ -1,0 +1,57 @@
+{
+  "version": "1.0.0",
+  "assets": [
+    {
+      "id": "news-source-evaluation",
+      "path": "references/news-source-evaluation.md",
+      "type": "reference",
+      "version": "1.0.0",
+      "description": "Guidance for attributing and evaluating news source reliability.",
+      "playbooks": ["news-intelligence", "topic-monitoring", "research-methodology"],
+      "status": "approved"
+    },
+    {
+      "id": "quality-gate-checklist",
+      "path": "references/quality-gate-checklist.md",
+      "type": "reference",
+      "version": "1.0.0",
+      "description": "Standard programmatic quality-gate outcomes and evidence criteria.",
+      "playbooks": [
+        "general-conversation",
+        "news-intelligence",
+        "topic-monitoring",
+        "document-intelligence",
+        "research-methodology",
+        "reminder-management"
+      ],
+      "status": "approved"
+    },
+    {
+      "id": "news-brief-template",
+      "path": "templates/news-brief-template.md",
+      "type": "template",
+      "version": "1.0.0",
+      "description": "Structured formatting guidance for stored-news briefs.",
+      "playbooks": ["news-intelligence"],
+      "status": "approved"
+    },
+    {
+      "id": "story-analysis-template",
+      "path": "templates/story-analysis-template.md",
+      "type": "template",
+      "version": "1.0.0",
+      "description": "Evidence-aware formatting guidance for single-story explanations.",
+      "playbooks": ["news-intelligence", "general-conversation"],
+      "status": "approved"
+    },
+    {
+      "id": "resolved-intent-schema",
+      "path": "schemas/resolved-intent.schema.json",
+      "type": "schema",
+      "version": "1.0.0",
+      "description": "JSON Schema contract for PIOS natural-language intent classification.",
+      "playbooks": ["general-conversation"],
+      "status": "approved"
+    }
+  ]
+}

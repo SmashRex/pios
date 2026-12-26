@@ -1,17 +1,25 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
-import { db, pool } from "../src/db/client.js";
-import { schedulerJobRuns, schedulerJobs } from "../src/db/schema.js";
-import { nextDailyInstant } from "../src/scheduler/clock.js";
-import {
-  claimDueJobs,
-  enqueueRecurringJobs,
-  failJob,
-  finishJob,
-} from "../src/scheduler/store.js";
-import { JobExecutionError } from "../src/scheduler/types.js";
-import { safeOperationalError } from "../src/scheduler/safe-error.js";
+import { and, eq, inArray } from "drizzle-orm";
+import { assertDisposableTestDatabase, prepareIsolatedDbEnv } from "./test-db-guard.js";
+
+prepareIsolatedDbEnv();
+
+const [
+  { db, pool },
+  { schedulerJobRuns, schedulerJobs },
+  { nextDailyInstant },
+  { claimDueJobs, enqueueRecurringJobs, failJob, finishJob },
+  { JobExecutionError },
+  { safeOperationalError },
+] = await Promise.all([
+  import("../src/db/client.js"),
+  import("../src/db/schema.js"),
+  import("../src/scheduler/clock.js"),
+  import("../src/scheduler/store.js"),
+  import("../src/scheduler/types.js"),
+  import("../src/scheduler/safe-error.js"),
+]);
 
 async function main(): Promise<void> {
   assert.equal(
@@ -28,13 +36,8 @@ async function main(): Promise<void> {
   );
   console.log("PASS local daily recurrence and timezone boundaries");
 
-  if (process.env.PIOS_ALLOW_DB_TESTS !== "true") {
-    throw new Error("Set PIOS_ALLOW_DB_TESTS=true to run isolated persistence tests");
-  }
-  const database = await db.execute<{ database_name: string }>(
-    sql`SELECT current_database() AS database_name`
-  );
-  console.log(`Using configured test database: ${database.rows[0]?.database_name ?? "unknown"}`);
+  const dbName = await assertDisposableTestDatabase(db);
+  console.log(`Using configured test database: ${dbName}`);
   assert.equal(
     safeOperationalError(new Error("Bearer secret-value postgresql://user:pass@host/db")).includes(
       "secret-value"

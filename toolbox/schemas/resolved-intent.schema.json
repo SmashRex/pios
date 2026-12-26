@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PIOS Resolved Intent",
+  "type": "object",
+  "required": ["intent", "confidence", "source"],
+  "properties": {
+    "intent": { "type": "string" },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "topic": { "type": ["string", "null"] },
+    "category": { "type": ["string", "null"] },
+    "timeWindow": { "type": ["object", "null"] },
+    "storyReference": { "type": ["object", "null"] },
+    "documentReference": { "type": ["object", "null"] },
+    "watchName": { "type": ["string", "null"] },
+    "watchKeywords": { "type": ["array", "null"], "items": { "type": "string" } },
+    "needsClarification": { "type": "boolean" },
+    "clarificationQuestion": { "type": ["string", "null"] },
+    "recommendedPlaybookId": { "type": ["string", "null"] },
+    "reason": { "type": "string" },
+    "source": { "enum": ["deterministic", "llm"] }
+  }
+}

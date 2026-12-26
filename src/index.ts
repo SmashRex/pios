@@ -1,4 +1,4 @@
-import { config } from "./config.js";
+import { config, isDatabaseConfigured, isTelegramConfigured } from "./config.js";
 import { buildServer } from "./server.js";
 import { buildBot } from "./telegram/bot.js";
 import { run } from "@grammyjs/runner";
@@ -21,13 +21,27 @@ app.addHook("onClose", async () => {
   await pool.end();
 });
 
+let databaseReady = false;
+if (isDatabaseConfigured) {
+  try {
+    await enqueueRecurringJobs({
+      collectionIntervalSeconds: config.NEWS_COLLECTION_INTERVAL_SECONDS,
+      dailyBriefTime: config.DAILY_BRIEF_LOCAL_TIME,
+      timeZone: config.OWNER_TIME_ZONE,
+    });
+    databaseReady = true;
+  } catch (err) {
+    app.log.warn(
+      { err: (err as Error).message },
+      "Database unavailable during startup — continuing without recurring scheduler"
+    );
+  }
+} else {
+  app.log.warn("DATABASE_URL is not configured — running with mock database; scheduler disabled");
+}
+
 try {
-  await enqueueRecurringJobs({
-    collectionIntervalSeconds: config.NEWS_COLLECTION_INTERVAL_SECONDS,
-    dailyBriefTime: config.DAILY_BRIEF_LOCAL_TIME,
-    timeZone: config.OWNER_TIME_ZONE,
-  });
-  await app.listen({ port: config.PORT, host: "0.0.0.0" });
+  await app.listen({ port: 3000, host: "0.0.0.0" });
 } catch (err) {
   app.log.error(err);
   process.exit(1);
@@ -46,10 +60,23 @@ async function shutdown(signal: string): Promise<void> {
 process.once("SIGINT", () => void shutdown("SIGINT"));
 process.once("SIGTERM", () => void shutdown("SIGTERM"));
 
-scheduler.start();
+if (databaseReady) {
+  scheduler.start();
+}
 
 if (config.TELEGRAM_MODE === "polling") {
-  await bot.init();
-  telegramRunner = run(bot);
-  app.log.info(`Telegram polling started as @${bot.botInfo.username}`);
+  if (isTelegramConfigured) {
+    try {
+      await bot.init();
+      telegramRunner = run(bot);
+      app.log.info(`Telegram polling started as @${bot.botInfo.username}`);
+    } catch (err) {
+      app.log.warn(
+        { err: (err as Error).message },
+        "Telegram polling could not start — continuing with HTTP server only"
+      );
+    }
+  } else {
+    app.log.warn("TELEGRAM_BOT_TOKEN or TELEGRAM_OWNER_CHAT_ID1 not configured — polling skipped");
+  }
 }

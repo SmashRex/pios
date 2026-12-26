@@ -29,7 +29,7 @@ export const geminiProvider: AiProvider = {
             method: "POST",
             headers: {
               "content-type": "application/json",
-              "x-goog-api-key": config.GEMINI_API_KEY,
+              "x-goog-api-key": config.GEMINI_API_KEY1,
             },
             body: JSON.stringify({
               contents: [{ parts: [{ text: request.prompt }] }],

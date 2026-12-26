@@ -6,11 +6,11 @@ try {
   // no .env file
 }
 
-const key = process.env.GEMINI_API_KEY;
+const key = process.env.GEMINI_API_KEY1;
 const model = "gemini-3.5-flash-lite";
 
 if (!key) {
-  console.error("FAILED: GEMINI_API_KEY is missing from .env");
+  console.error("FAILED: GEMINI_API_KEY1 is missing from .env");
   process.exit(1);
 }
 
