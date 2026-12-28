@@ -1,0 +1,8 @@
+{
+  "deterministicIntent": "UPDATE_STYLE_PREFERENCE",
+  "finalIntent": "UPDATE_STYLE_PREFERENCE",
+  "source": "deterministic",
+  "playbook": "general-conversation",
+  "needsClarification": false,
+  "confidence": 0.95
+}

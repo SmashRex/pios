@@ -15,19 +15,19 @@ Telegram ──long polling (TELEGRAM_MODE=polling) OR webhook POST──> Gramm
   └─ natural-language text & replies ──> src/intelligence/ orchestrator:
        ├─ load durable conversation_context + message-specific telegram_message_contexts
        ├─ deterministic-first intent resolver (with validated Gemini JSON fallback)
-       ├─ playbook resolver & registry (5 active, 6 planned) + quality gates
+       ├─ playbook resolver & registry (6 active, 6 planned) + quality gates
        ├─ execution audit ledger (playbook_executions + Telegram delivery_status updates)
        └─ response formatter (clean Unicode, per-item emoji/trust badge, style preferences)
 
 Fastify ──> /health, /health/db, conditional /webhooks/telegram
-PostgreSQL (17 tables, migrations 0000–0011) <── persistent scheduler (FOR UPDATE SKIP LOCKED)
+PostgreSQL (migrations 0000–0014) <── persistent scheduler (FOR UPDATE SKIP LOCKED)
   ├─ periodic due-feed collection + topic watcher evaluation (collect_news)
   └─ daily Africa/Lagos brief (daily_brief) ──> Telegram / optional Resend
 Gemini Developer API <── task-routed Gemini REST adapter (GEMINI_API_KEY1)
 RSS/Atom feeds ──> SSRF-resistant fetch/parse/dedup ──> PostgreSQL news_sources / news_items
 ```
 
-`src/index.ts` validates configuration, seeds idempotent recurring scheduler jobs (`collect_news`, `daily_brief`), starts Fastify on `0.0.0.0:${PORT}`, starts the in-process scheduler worker, and launches the Grammy runner when `TELEGRAM_MODE=polling`. In webhook mode Fastify registers `POST /webhooks/telegram` with secret-token verification (Telegram `setWebhook` is not invoked automatically).
+`src/index.ts` validates configuration, seeds idempotent recurring scheduler jobs (`collect_news`, `daily_brief`, `weekly_digest`, `deliver_reminders`, `run_retention_cleanup`), starts Fastify on `0.0.0.0:${PORT}`, starts the in-process scheduler worker, and launches the Grammy runner when `TELEGRAM_MODE=polling`. In webhook mode Fastify registers `POST /webhooks/telegram` with secret-token verification (Telegram `setWebhook` is not invoked automatically).
 
 ## Modules and boundaries
 
@@ -40,10 +40,10 @@ RSS/Atom feeds ──> SSRF-resistant fetch/parse/dedup ──> PostgreSQL news_
   - `system-introspection.ts` (`GET_SYSTEM_INFO` bounded runtime self-awareness)
   - `response-formatter.ts` (clean Telegram HTML, trust-tier badges, style preference application)
   - `conversation-service.ts` (orchestrator pipeline + execution telemetry)
-- `src/intelligence/playbooks/` & `playbooks/` & `toolbox/`: declarative playbook frontmatter loader, registry (5 active, 6 planned), quality gates, and approved toolbox manifest.
+- `src/intelligence/playbooks/` & `playbooks/` & `toolbox/`: declarative playbook frontmatter loader, registry (6 active, 6 planned), quality gates, and approved toolbox manifest.
 - `src/brief/`: daily brief selection, reuse, persistence (`briefs`, `brief_items`), and article explanation.
 - `src/news/`: RSS/Atom/RDF parser, HTML entity cleanup, SSRF-resistant HTTP boundary (`safe-http-fetch.ts`), feed scheduler check, and literal topic watchers.
 - `src/ai/`: Gemini REST adapter, `GEMINI_MODELS`, task-based model selection, daily usage tracking, and prompt loader (`prompts/`).
 - `src/scheduler/`: PostgreSQL `FOR UPDATE SKIP LOCKED` claims, lease heartbeats, expired-lease recovery, exponential backoff retries, `scheduler_job_runs`, and at-most-once `scheduled_deliveries`.
 - `src/documents/`, `src/email/`: opt-in (`DOCUMENTS_ENABLED`) TXT/PDF/DOCX extraction and search; optional Resend plain-text delivery.
-- `src/db/`: `pg` pool (`DATABASE_URL`) and 17-table Drizzle schema.
+- `src/db/`: `pg` pool (`DATABASE_URL`) and Drizzle schema for scheduler, reminders, retention, email, acquisition, Telegram, news, documents, and intelligence context.

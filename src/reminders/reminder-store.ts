@@ -266,7 +266,12 @@ export async function deleteReminder(chatId: number, id: string): Promise<boolea
 export async function claimDueReminders(limit = 20, now: Date = new Date()): Promise<ReminderRecord[]> {
   if (!isDatabaseConfigured) {
     const due = [...inMemoryReminders.values()]
-      .filter((r) => r.status === "pending" && r.nextNotifyAt && r.nextNotifyAt.getTime() <= now.getTime())
+      .filter((r) =>
+        r.status === "pending"
+        && r.deliveryAttempts < 5
+        && r.nextNotifyAt
+        && r.nextNotifyAt.getTime() <= now.getTime()
+      )
       .sort((a, b) => a.nextNotifyAt!.getTime() - b.nextNotifyAt!.getTime())
       .slice(0, limit);
     for (const r of due) {
@@ -287,6 +292,7 @@ export async function claimDueReminders(limit = 20, now: Date = new Date()): Pro
       WHERE status = 'pending'
         AND next_notify_at IS NOT NULL
         AND next_notify_at <= ${now}
+        AND delivery_attempts < 5
       ORDER BY next_notify_at ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
@@ -316,9 +322,24 @@ export async function finalizeReminderDelivery(
       ? advanceRecurrenceInstant(reminder.dueAt, reminder.recurrence, reminder.timeZone)
       : null;
 
-  const nextStatus: ReminderStatus =
-    reminder.recurrence !== "none" && nextOccurrence ? "pending" : outcome.ok ? "sent" : "sent";
-  const nextDue = nextOccurrence ?? reminder.dueAt;
+  const retryLimitReached = reminder.deliveryAttempts >= 5;
+  const nextStatus: ReminderStatus = outcome.ok
+    ? (reminder.recurrence !== "none" && nextOccurrence ? "pending" : "sent")
+    : retryLimitReached
+      ? (reminder.recurrence !== "none" && nextOccurrence ? "pending" : "failed")
+      : "pending";
+  const nextDue =
+    reminder.recurrence !== "none" && nextOccurrence && (!outcome.ok && retryLimitReached)
+      ? nextOccurrence
+      : nextOccurrence && outcome.ok
+        ? nextOccurrence
+        : reminder.dueAt;
+  const nextNotifyAt =
+    outcome.ok
+      ? nextOccurrence
+      : retryLimitReached
+        ? nextOccurrence
+        : reminder.dueAt;
 
   if (!isDatabaseConfigured) {
     const current = inMemoryReminders.get(reminder.id);
@@ -327,7 +348,7 @@ export async function finalizeReminderDelivery(
       ...current,
       status: nextStatus,
       dueAt: nextDue,
-      nextNotifyAt: nextOccurrence,
+      nextNotifyAt,
       lastNotifiedAt: outcome.ok ? now : current.lastNotifiedAt,
       lastError: outcome.error?.slice(0, 300) ?? null,
       updatedAt: now,
@@ -340,7 +361,7 @@ export async function finalizeReminderDelivery(
     .set({
       status: nextStatus,
       dueAt: nextDue,
-      nextNotifyAt: nextOccurrence,
+      nextNotifyAt,
       lastNotifiedAt: outcome.ok ? now : reminder.lastNotifiedAt,
       lastError: outcome.error?.slice(0, 300) ?? null,
       updatedAt: now,

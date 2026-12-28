@@ -1,0 +1,8 @@
+{
+  "deterministicIntent": "GENERAL_CONVERSATION",
+  "finalIntent": "GET_AI_INFORMATION",
+  "source": "llm",
+  "playbook": "ai-intelligence",
+  "needsClarification": false,
+  "confidence": 0.95
+}

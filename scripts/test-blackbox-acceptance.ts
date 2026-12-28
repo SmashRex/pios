@@ -158,6 +158,8 @@ async function main() {
       lastCategory: null,
       lastUserMessage: null,
       lastAssistantMessage: null,
+      lastReminderId: null,
+      lastReminderTitle: null,
       stylePreferences: undefined,
       updatedAt: now,
     };

@@ -1,0 +1,571 @@
+{
+  "runName": "nigerian-language-deterministic",
+  "datasetVersion": "1.0.0",
+  "datasetCount": 40,
+  "languageResourceVersion": "ng-language-v1",
+  "modelConfiguration": "deterministic-only",
+  "promptConfiguration": "none-used",
+  "metrics": {
+    "accuracy": 0.35,
+    "splitResults": {
+      "development": {
+        "total": 16,
+        "correct": 5
+      },
+      "validation": {
+        "total": 14,
+        "correct": 4
+      },
+      "final": {
+        "total": 10,
+        "correct": 5
+      }
+    },
+    "perClass": {
+      "CONTINUE_STORY_DISCUSSION": {
+        "precision": 1,
+        "recall": 0.08333333333333333,
+        "f1": 0.15384615384615385,
+        "support": 12
+      },
+      "CREATE_REMINDER": {
+        "precision": 1,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "support": 2
+      },
+      "DELETE_DOCUMENT": {
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "support": 3
+      },
+      "EXPLAIN_STORY": {
+        "precision": 0.75,
+        "recall": 1,
+        "f1": 0.8571428571428571,
+        "support": 3
+      },
+      "GENERAL_CONVERSATION": {
+        "precision": 0,
+        "recall": 0,
+        "f1": 0,
+        "support": 1
+      },
+      "GET_CAREER_INFORMATION": {
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "support": 3
+      },
+      "GET_CATEGORY_NEWS": {
+        "precision": 0,
+        "recall": 0,
+        "f1": 0,
+        "support": 0
+      },
+      "GET_GENERAL_NEWS_BRIEF": {
+        "precision": 0,
+        "recall": 0,
+        "f1": 0,
+        "support": 0
+      },
+      "GET_NEWS_BY_TOPIC": {
+        "precision": 0,
+        "recall": 0,
+        "f1": 0,
+        "support": 9
+      },
+      "GET_OPPORTUNITIES": {
+        "precision": 0,
+        "recall": 0,
+        "f1": 0,
+        "support": 1
+      },
+      "GET_RESEARCH_INFORMATION": {
+        "precision": 0,
+        "recall": 0,
+        "f1": 0,
+        "support": 1
+      },
+      "GET_SCHOLARSHIP_INFORMATION": {
+        "precision": 0.5,
+        "recall": 0.6666666666666666,
+        "f1": 0.5714285714285715,
+        "support": 3
+      },
+      "GET_STORY_LINK": {
+        "precision": 0,
+        "recall": 0,
+        "f1": 0,
+        "support": 1
+      },
+      "GET_SYSTEM_INFO": {
+        "precision": 0,
+        "recall": 0,
+        "f1": 0,
+        "support": 0
+      },
+      "GET_TOPIC_NEWS": {
+        "precision": 0,
+        "recall": 0,
+        "f1": 0,
+        "support": 0
+      },
+      "SEARCH_DOCUMENTS": {
+        "precision": 0.5,
+        "recall": 1,
+        "f1": 0.6666666666666666,
+        "support": 1
+      }
+    },
+    "confusionMatrix": {
+      "CONTINUE_STORY_DISCUSSION": {
+        "CONTINUE_STORY_DISCUSSION": 1,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 0,
+        "GENERAL_CONVERSATION": 7,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 1,
+        "GET_GENERAL_NEWS_BRIEF": 1,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 1,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 1,
+        "SEARCH_DOCUMENTS": 0
+      },
+      "CREATE_REMINDER": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 1,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 0,
+        "GENERAL_CONVERSATION": 1,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 0,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 0,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 0,
+        "SEARCH_DOCUMENTS": 0
+      },
+      "DELETE_DOCUMENT": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 3,
+        "EXPLAIN_STORY": 0,
+        "GENERAL_CONVERSATION": 0,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 0,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 0,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 0,
+        "SEARCH_DOCUMENTS": 0
+      },
+      "EXPLAIN_STORY": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 3,
+        "GENERAL_CONVERSATION": 0,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 0,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 0,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 0,
+        "SEARCH_DOCUMENTS": 0
+      },
+      "GENERAL_CONVERSATION": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 0,
+        "GENERAL_CONVERSATION": 0,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 0,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 0,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 1,
+        "GET_TOPIC_NEWS": 0,
+        "SEARCH_DOCUMENTS": 0
+      },
+      "GET_CAREER_INFORMATION": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 0,
+        "GENERAL_CONVERSATION": 0,
+        "GET_CAREER_INFORMATION": 3,
+        "GET_CATEGORY_NEWS": 0,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 0,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 0,
+        "SEARCH_DOCUMENTS": 0
+      },
+      "GET_CATEGORY_NEWS": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 0,
+        "GENERAL_CONVERSATION": 0,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 0,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 0,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 0,
+        "SEARCH_DOCUMENTS": 0
+      },
+      "GET_GENERAL_NEWS_BRIEF": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 0,
+        "GENERAL_CONVERSATION": 0,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 0,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 0,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 0,
+        "SEARCH_DOCUMENTS": 0
+      },
+      "GET_NEWS_BY_TOPIC": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 0,
+        "GENERAL_CONVERSATION": 1,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 5,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 0,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 3,
+        "SEARCH_DOCUMENTS": 0
+      },
+      "GET_OPPORTUNITIES": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 0,
+        "GENERAL_CONVERSATION": 0,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 0,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 1,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 0,
+        "SEARCH_DOCUMENTS": 0
+      },
+      "GET_RESEARCH_INFORMATION": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 0,
+        "GENERAL_CONVERSATION": 0,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 0,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 0,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 0,
+        "SEARCH_DOCUMENTS": 1
+      },
+      "GET_SCHOLARSHIP_INFORMATION": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 0,
+        "GENERAL_CONVERSATION": 1,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 0,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 2,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 0,
+        "SEARCH_DOCUMENTS": 0
+      },
+      "GET_STORY_LINK": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 1,
+        "GENERAL_CONVERSATION": 0,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 0,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 0,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 0,
+        "SEARCH_DOCUMENTS": 0
+      },
+      "GET_SYSTEM_INFO": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 0,
+        "GENERAL_CONVERSATION": 0,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 0,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 0,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 0,
+        "SEARCH_DOCUMENTS": 0
+      },
+      "GET_TOPIC_NEWS": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 0,
+        "GENERAL_CONVERSATION": 0,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 0,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 0,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 0,
+        "SEARCH_DOCUMENTS": 0
+      },
+      "SEARCH_DOCUMENTS": {
+        "CONTINUE_STORY_DISCUSSION": 0,
+        "CREATE_REMINDER": 0,
+        "DELETE_DOCUMENT": 0,
+        "EXPLAIN_STORY": 0,
+        "GENERAL_CONVERSATION": 0,
+        "GET_CAREER_INFORMATION": 0,
+        "GET_CATEGORY_NEWS": 0,
+        "GET_GENERAL_NEWS_BRIEF": 0,
+        "GET_NEWS_BY_TOPIC": 0,
+        "GET_OPPORTUNITIES": 0,
+        "GET_RESEARCH_INFORMATION": 0,
+        "GET_SCHOLARSHIP_INFORMATION": 0,
+        "GET_STORY_LINK": 0,
+        "GET_SYSTEM_INFO": 0,
+        "GET_TOPIC_NEWS": 0,
+        "SEARCH_DOCUMENTS": 1
+      }
+    }
+  },
+  "weakest": [
+    {
+      "id": "ng-001",
+      "message": "Abeg show me the latest AI gist.",
+      "expected": "GET_NEWS_BY_TOPIC",
+      "predicted": "GET_CATEGORY_NEWS"
+    },
+    {
+      "id": "ng-002",
+      "message": "Wetin dey sup for AI today?",
+      "expected": "GET_NEWS_BY_TOPIC",
+      "predicted": "GET_CATEGORY_NEWS"
+    },
+    {
+      "id": "ng-003",
+      "message": "Any new update about NITDA?",
+      "expected": "GET_NEWS_BY_TOPIC",
+      "predicted": "GET_TOPIC_NEWS"
+    },
+    {
+      "id": "ng-006",
+      "message": "No be that one I mean.",
+      "expected": "CONTINUE_STORY_DISCUSSION",
+      "predicted": "GENERAL_CONVERSATION"
+    },
+    {
+      "id": "ng-008",
+      "message": "Oya, continue.",
+      "expected": "CONTINUE_STORY_DISCUSSION",
+      "predicted": "GENERAL_CONVERSATION"
+    },
+    {
+      "id": "ng-009",
+      "message": "Any new development for quantum computing?",
+      "expected": "GET_NEWS_BY_TOPIC",
+      "predicted": "GET_CATEGORY_NEWS"
+    },
+    {
+      "id": "ng-011",
+      "message": "I wan know wetin happen for the tech industry.",
+      "expected": "GET_NEWS_BY_TOPIC",
+      "predicted": "GET_CATEGORY_NEWS"
+    },
+    {
+      "id": "ng-012",
+      "message": "Can you check am again?",
+      "expected": "CONTINUE_STORY_DISCUSSION",
+      "predicted": "GENERAL_CONVERSATION"
+    },
+    {
+      "id": "ng-013",
+      "message": "Give me the full gist.",
+      "expected": "CONTINUE_STORY_DISCUSSION",
+      "predicted": "GENERAL_CONVERSATION"
+    },
+    {
+      "id": "ng-014",
+      "message": "Is there any new update on that matter?",
+      "expected": "CONTINUE_STORY_DISCUSSION",
+      "predicted": "GET_TOPIC_NEWS"
+    },
+    {
+      "id": "ng-016",
+      "message": "Sabi weytin dey happen for cybersecurity?",
+      "expected": "GET_NEWS_BY_TOPIC",
+      "predicted": "GENERAL_CONVERSATION"
+    },
+    {
+      "id": "ng-019",
+      "message": "Set reminder for 5pm tomorrow abeg.",
+      "expected": "CREATE_REMINDER",
+      "predicted": "GENERAL_CONVERSATION"
+    },
+    {
+      "id": "ng-020",
+      "message": "How far, what can you do?",
+      "expected": "GENERAL_CONVERSATION",
+      "predicted": "GET_SYSTEM_INFO"
+    },
+    {
+      "id": "ng-021",
+      "message": "No wahala, explain am.",
+      "expected": "CONTINUE_STORY_DISCUSSION",
+      "predicted": "GENERAL_CONVERSATION"
+    },
+    {
+      "id": "ng-023",
+      "message": "Na so, continue sharp sharp.",
+      "expected": "CONTINUE_STORY_DISCUSSION",
+      "predicted": "GENERAL_CONVERSATION"
+    },
+    {
+      "id": "ng-024",
+      "message": "Shey there is news for NITDA?",
+      "expected": "GET_NEWS_BY_TOPIC",
+      "predicted": "GET_TOPIC_NEWS"
+    },
+    {
+      "id": "ng-026",
+      "message": "Show me the first story again.",
+      "expected": "GET_STORY_LINK",
+      "predicted": "EXPLAIN_STORY"
+    },
+    {
+      "id": "ng-027",
+      "message": "What happened after that?",
+      "expected": "CONTINUE_STORY_DISCUSSION",
+      "predicted": "GET_GENERAL_NEWS_BRIEF"
+    },
+    {
+      "id": "ng-028",
+      "message": "Go back to the scholarship we discussed.",
+      "expected": "CONTINUE_STORY_DISCUSSION",
+      "predicted": "GET_SCHOLARSHIP_INFORMATION"
+    },
+    {
+      "id": "ng-029",
+      "message": "What did you say about the AI news?",
+      "expected": "CONTINUE_STORY_DISCUSSION",
+      "predicted": "GET_CATEGORY_NEWS"
+    },
+    {
+      "id": "ng-030",
+      "message": "What is the latest opportunity?",
+      "expected": "GET_SCHOLARSHIP_INFORMATION",
+      "predicted": "GENERAL_CONVERSATION"
+    },
+    {
+      "id": "ng-031",
+      "message": "Any new development in quantum compuiting?",
+      "expected": "GET_NEWS_BY_TOPIC",
+      "predicted": "GET_CATEGORY_NEWS"
+    },
+    {
+      "id": "ng-032",
+      "message": "Find scholorship for postgraduate study.",
+      "expected": "GET_OPPORTUNITIES",
+      "predicted": "GET_SCHOLARSHIP_INFORMATION"
+    },
+    {
+      "id": "ng-034",
+      "message": "NITDA latest devlopment abeg.",
+      "expected": "GET_NEWS_BY_TOPIC",
+      "predicted": "GET_TOPIC_NEWS"
+    },
+    {
+      "id": "ng-038",
+      "message": "Search https://example.com/report.pdf",
+      "expected": "GET_RESEARCH_INFORMATION",
+      "predicted": "SEARCH_DOCUMENTS"
+    },
+    {
+      "id": "ng-039",
+      "message": "What about the other one?",
+      "expected": "CONTINUE_STORY_DISCUSSION",
+      "predicted": "GENERAL_CONVERSATION"
+    }
+  ]
+}

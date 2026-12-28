@@ -2,6 +2,29 @@
 
 This summarizes repository changes, migrations, and the exact verification scope (offline unit/black-box, isolated DB, or live probe) for each milestone.
 
+## 2026-12-28 — Language understanding and Telegram traceability hardening
+
+- Added a versioned deterministic Nigerian English/Pidgin normalization resource while preserving original Telegram text.
+- Added Telegram update/message correlation fields to playbook execution records through additive migration `0015_execution_trace_correlation.sql`.
+- Separated Telegram send failures from outgoing-message persistence failures and added redacted correlation logging.
+- Added a 40-example Nigerian English/Pidgin evaluation dataset and report output.
+- Existing 200-example deterministic after run remains at accuracy 73.0%, macro F1 73.3%, weighted F1 72.5%, playbook selection 73.5%, clarification 89.5%, and contextual reference 99.5%.
+- Live Telegram owner and live Gemini acceptance remain unverified; credential rotation remains deferred.
+
+## 2026-12-26 — Handover verification and live-acquisition compile repair
+
+- Wired live academic discovery and safe deep retrieval into research conversational routing.
+- Fixed failed reminder deliveries to remain retryable for up to five attempts; recurring delivery state now advances only on success or retry exhaustion.
+- Added standalone acquisition, email, and reminder test scripts and `.github/workflows/ci.yml` offline/disposable-PostgreSQL jobs.
+- Live probe results: arXiv returned live results; Crossref returned live results on retry; Brave key absent; Resend probe returned HTTP 401; Telegram, Gemini, and disposable PostgreSQL live acceptance unavailable.
+- Added a 200-example versioned language-understanding evaluation. Final deterministic run: accuracy 73.0%, macro F1 73.3%, weighted F1 72.5%, clarification 89.5%. Gemini representative track: 20 examples, 90.0% accuracy, 86.8% macro F1, 0 mistakes introduced.
+
+- Fixed missing text-cleaning logic in the arXiv/Crossref/Brave live-search provider.
+- Prevented `/health/db` from returning raw PostgreSQL error details.
+- Added acquisition and email test scripts to normal test coverage, and reminder coverage to intelligence tests.
+- Produced [PIOS_CURRENT_HANDOVER_REPORT.md](PIOS_CURRENT_HANDOVER_REPORT.md) with verified status and remaining blockers.
+- **Verified:** `npm run lint`, `npm test`, `npm run test:intelligence`, `npm run test:blackbox`, and `npm run build` pass offline/isolated.
+
 ## 2026-12-26 — Roadmap stabilization, search precision, test isolation & documentation sync
 
 - **Database & migrations:**

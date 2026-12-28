@@ -1,15 +1,21 @@
 # PIOS Engineering Handover
 
-**Reviewed:** 2026-12-26  
-**Runtime mode:** `NODE_ENV=development`, `TELEGRAM_MODE=polling`, PostgreSQL via Drizzle (Neon development DB with additive migrations `0000`–`0011`).
+**Latest review:** 2026-12-27
+**Current implementation evidence:** `PIOS_CURRENT_HANDOVER_REPORT.md`
+
+**Reviewed:** 2026-12-27
+**Runtime mode:** `NODE_ENV=development`, `TELEGRAM_MODE=polling`, PostgreSQL via Drizzle (additive migrations `0000`–`0014`).
 
 ## Status at handover
 
 - **Project:** Private, single-owner (`TELEGRAM_OWNER_CHAT_ID1`), Telegram-first Personal Intelligence OS.
-- **Stage:** **MVP Layers 1–10 implemented/stabilized + partial Layer 12**; **Layer 11** (reminders, timezone reminder scheduling, retention/cleanup) remains unimplemented; **V1–V3 (Layers 13–25)** remain planned.
+- **Stage:** **MVP Layers 1–12 have implementation coverage**. Layer 11 reminders and retention are implemented in code and offline-tested but still require isolated PostgreSQL/live acceptance verification. V1–V3 (Layers 13–25) remain planned.
+- **Latest verification:** 6 active / 6 planned playbooks; arXiv live discovery verified; Crossref live discovery verified on retry; Brave unavailable; live Resend probe returned 401. Actual Telegram acceptance is in progress: the owner's later terminal run answered a greeting, created a persisted watcher from a misspelled topic, and honestly declined an unsupported request after logs showed DNS/network failures and PostgreSQL timeouts. A token-help question received an unrelated runtime overview; earlier story, watch and inbound-persistence failures remain. See [PIOS Telegram Owner Acceptance Report](PIOS_TELEGRAM_OWNER_ACCEPTANCE_REPORT.md).
+- **Credential status:** `DEFERRED: OWNER ACTION REQUIRED`. The exposed credential remains unsafe, but rotation is deferred by the owner and does not block unrelated engineering work. Preserve current credentials and polling process; the logging redaction follow-up is pending an owner-approved restart. The listener remained at the last process check, but the latest local health request failed; verify sustained DB connectivity/inbound persistence before calling the runtime stable.
+- **Language evaluation:** 200-example baseline/final deterministic run; final accuracy 73.0%, macro F1 73.3%, weighted F1 72.5%, clarification accuracy 89.5%. Gemini representative subset: 20 examples, 90.0% accuracy, 86.8% macro F1.
 - **Core architecture:**
   - `src/telegram/`: Owner gate, per-chat update serialization, idempotent incoming/outgoing persistence (`telegram_messages`), explicit slash-command routing (`/start`, `/brief`, `/watch`, `/docsearch`, `/docdelete`), and natural-language delegation to the orchestrator.
-  - `src/intelligence/`: Deterministic-first intent resolution with AI fallback (`intent-resolver.ts`), durable `conversation_context` & message-specific `telegram_message_contexts` (`context-resolver.ts`), precision word-boundary stored-news search (`stored-news-search.ts`), bounded runtime self-awareness (`system-introspection.ts`), per-chat conversational style preferences (`stylePreferences`), 5 active + 6 planned playbooks (`playbooks/`, `src/intelligence/playbooks/`), and execution/delivery telemetry (`playbook_executions` including `delivery_status` updated on Telegram send outcomes).
+  - `src/intelligence/`: Deterministic-first intent resolution with AI fallback (`intent-resolver.ts`), durable `conversation_context` & message-specific `telegram_message_contexts` (`context-resolver.ts`), precision word-boundary stored-news search (`stored-news-search.ts`), bounded runtime self-awareness (`system-introspection.ts`), per-chat conversational style preferences (`stylePreferences`), 6 active + 6 planned playbooks (`playbooks/`, `src/intelligence/playbooks/`), and execution/delivery telemetry (`playbook_executions` including `delivery_status` updated on Telegram send outcomes).
   - `src/news/` & `src/scheduler/`: SSRF-resistant feed/article HTTP boundary (`safe-http-fetch.ts`), PostgreSQL `FOR UPDATE SKIP LOCKED` job runner (`collect_news`, `daily_brief`) with lease expiration recovery, literal keyword `topic_watchers`, and optional Resend digest delivery.
   - `src/documents/`: Opt-in (`DOCUMENTS_ENABLED`) TXT/PDF/DOCX text extraction, SHA-256 deduplication, phrase search, and UUID deletion.
 
@@ -28,6 +34,9 @@
 
 ## Next engineering work (MVP completion order)
 
-1. **Owner-approved DB hygiene:** Execute owner-approved SQL to disable broken `NITDA`, drop empty legacy `conversation_contexts`, and purge historical synthetic `chat_id = 4242` rows from `playbook_executions`.
-2. **Layer 11 (Reminders & Retention):** Add `reminders` table/migration, register persistent reminder scheduler job handler (`Africa/Lagos` + owner-timezone local recurrence), natural-language/command creation/cancel/list workflows, and configurable message/brief/document retention cleanup jobs.
-3. **Layer 12 hardening:** Provision a dedicated disposable PostgreSQL test DB for CI (`npm run test:db`), exercise live Telegram end-to-end smoke checks for style preferences/self-awareness/Nigeria AI news, verify backup/restore and operator scheduler inspection endpoints, and decide document encryption/OCR policy before enabling `DOCUMENTS_ENABLED=true` on sensitive files.
+1. **Preserve current Telegram testing runtime:** Do not rotate credentials, modify secrets, restart, or interrupt polling for credential-related reasons. Rotation remains `DEFERRED: OWNER ACTION REQUIRED`; do not claim the incident resolved. See the exact priority and logging audit in [PIOS Telegram Owner Acceptance Report](PIOS_TELEGRAM_OWNER_ACCEPTANCE_REPORT.md).
+2. **Telegram acceptance blocker:** Verify sustained PostgreSQL connectivity and inbound persistence in a bounded owner acceptance session. The owner run logged DNS failures and pool timeouts, then later completed turns and persisted a watcher; this suggests an intermittent network/DNS event, not a confirmed schema defect.
+3. **Logging redaction:** The grammY runner and bot error handler can emit raw credential-bearing errors. Queue sanitized structured logging and a regression test for an owner-approved restart; do not modify watched source while preserving the active poller.
+4. **Owner-approved DB hygiene:** Produce and execute a separate reversible plan to disable broken `NITDA`, drop empty legacy `conversation_contexts`, and purge historical synthetic `chat_id = 4242` rows.
+5. **Layer 11 live verification:** Verify reminder persistence, retry/recovery, duplicate delivery prevention, and retention execution against a disposable PostgreSQL database.
+6. **Layer 12 hardening:** Provision a dedicated disposable PostgreSQL test DB for CI (`npm run test:db`), continue live Telegram/Resend/web-search acceptance, verify backup/restore and operator scheduler inspection, and decide document encryption/OCR policy before enabling `DOCUMENTS_ENABLED=true`.

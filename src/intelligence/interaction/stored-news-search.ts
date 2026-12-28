@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, ilike, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, isNull, lte, or, sql } from "drizzle-orm";
 import type { BriefCategory } from "../../brief/brief-categories.js";
 import { db } from "../../db/client.js";
 import { newsItems, newsSources } from "../../db/schema.js";
@@ -415,6 +415,13 @@ export function rankAndFilterNewsMatches(
     if (tokens.length >= 2 && directHit.matchedTerms >= 2) {
       score += directHit.matchedTerms * 4;
     }
+    if (
+      tokens.length >= 2 &&
+      !/\band\b/i.test(options.topic ?? "") &&
+      directHit.matchedTerms < 2
+    ) {
+      continue;
+    }
 
     // 3. Expanded category/synonym keyword hits (strictly bounded)
     const searchPool = [...new Set([...expandedKeywords, ...categoryKeywords])];
@@ -459,7 +466,11 @@ export function buildStoredNewsWhereClause(options: {
     eq(newsSources.enabled, true),
     or(
       and(gte(newsItems.publishedAt, options.since), lte(newsItems.publishedAt, options.until)),
-      and(gte(newsItems.firstSeenAt, options.since), lte(newsItems.firstSeenAt, options.until))
+      and(
+        isNull(newsItems.publishedAt),
+        gte(newsItems.firstSeenAt, options.since),
+        lte(newsItems.firstSeenAt, options.until)
+      )
     ),
   ];
 

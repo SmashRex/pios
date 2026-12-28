@@ -61,6 +61,12 @@ export type QualityCheckResult = {
 export type PlaybookExecutionRecord = {
   id: string;
   chatId: number | null;
+  telegramUpdateId?: number | null;
+  telegramMessageId?: number | null;
+  originalMessage?: string | null;
+  normalizedMessage?: string | null;
+  languageResourceVersion?: string | null;
+  interpretationSource?: string | null;
   playbookId: string;
   playbookVersion: string;
   intent: string;

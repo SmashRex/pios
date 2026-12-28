@@ -22,6 +22,12 @@ export function isPlaybookDbPersistenceEnabled(): boolean {
 
 export async function startPlaybookExecution(params: {
   chatId: number | null;
+  telegramUpdateId?: number | null;
+  telegramMessageId?: number | null;
+  originalMessage?: string | null;
+  normalizedMessage?: string | null;
+  languageResourceVersion?: string | null;
+  interpretationSource?: string | null;
   playbookId: string;
   playbookVersion: string;
   intent: string;
@@ -33,6 +39,12 @@ export async function startPlaybookExecution(params: {
   const record: PlaybookExecutionRecord = {
     id,
     chatId: params.chatId,
+    telegramUpdateId: params.telegramUpdateId ?? null,
+    telegramMessageId: params.telegramMessageId ?? null,
+    originalMessage: params.originalMessage ?? null,
+    normalizedMessage: params.normalizedMessage ?? null,
+    languageResourceVersion: params.languageResourceVersion ?? null,
+    interpretationSource: params.interpretationSource ?? null,
     playbookId: params.playbookId,
     playbookVersion: params.playbookVersion,
     intent: params.intent,
@@ -56,6 +68,12 @@ export async function startPlaybookExecution(params: {
     await db.insert(playbookExecutions).values({
       id: record.id,
       chatId: record.chatId,
+      telegramUpdateId: record.telegramUpdateId ?? null,
+      telegramMessageId: record.telegramMessageId ?? null,
+      originalMessage: record.originalMessage ?? null,
+      normalizedMessage: record.normalizedMessage ?? null,
+      languageResourceVersion: record.languageResourceVersion ?? null,
+      interpretationSource: record.interpretationSource ?? null,
       playbookId: record.playbookId,
       playbookVersion: record.playbookVersion,
       intent: record.intent,

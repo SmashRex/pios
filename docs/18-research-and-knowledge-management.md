@@ -4,6 +4,8 @@
 
 There is no research-paper collector, research library, paper schema, semantic retrieval, literature synthesis or research-topic monitor. The generic news pipeline and an example entity type string `"research"` do not constitute those features. Status: **NOT IMPLEMENTED**.
 
+Limited public academic discovery now exists through arXiv and Crossref live-search adapters. These are discovery/discovery-snippet capabilities, not a durable research library or claim-verification system.
+
 ## Planned research library
 
 - Discover papers from approved metadata/full-text APIs and author repositories; honor terms and licenses.

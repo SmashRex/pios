@@ -70,6 +70,11 @@ import {
   gatherSystemIntrospection,
 } from "./system-introspection.js";
 import type { ConversationStylePreferences } from "../../db/schema.js";
+import {
+  acquireIntelligence,
+  deepInvestigateUrl,
+} from "../acquisition/acquisition-router.js";
+import { LANGUAGE_RESOURCE_VERSION, normalizeLanguage } from "./language-normalizer.js";
 
 export type OutboundMessageContext = {
   contextType: MessageContextType;
@@ -81,6 +86,7 @@ export type OutboundMessageContext = {
 export type ConversationInput = {
   chatId: number;
   messageId?: number;
+  updateId?: number | null;
   text: string;
   repliedToMessageId?: number | null;
   repliedEntity?: { entityType: string; entityId: string } | null;
@@ -124,6 +130,8 @@ export type ConversationDependencies = {
   startPlaybookExecution: typeof startPlaybookExecution;
   finishPlaybookExecution: typeof finishPlaybookExecution;
   gatherSystemIntrospection: typeof gatherSystemIntrospection;
+  acquireIntelligence: typeof acquireIntelligence;
+  deepInvestigateUrl: typeof deepInvestigateUrl;
   saveStoredNewsBrief: (params: {
     messageText: string;
     category: BriefCategory | null;
@@ -184,6 +192,8 @@ const defaultDependencies: ConversationDependencies = {
   startPlaybookExecution,
   finishPlaybookExecution,
   gatherSystemIntrospection,
+  acquireIntelligence,
+  deepInvestigateUrl,
   saveStoredNewsBrief: persistStoredNewsList,
 };
 
@@ -234,7 +244,9 @@ export async function handleConversationMessage(
 ): Promise<ConversationResult> {
   const deps: ConversationDependencies = { ...defaultDependencies, ...overrides };
   const now = input.now ?? new Date();
-  const normalizedText = input.text.trim();
+  const originalText = input.text;
+  const language = normalizeLanguage(originalText);
+  const normalizedText = language.normalized;
   const timeZone = config.OWNER_TIME_ZONE || "Africa/Lagos";
 
   // 1. Load durable conversational context for this chat.
@@ -281,7 +293,7 @@ export async function handleConversationMessage(
     const clarificationText = formatClarificationQuestion(intent.clarificationQuestion, stylePrefs);
     await deps.contextStore.upsert(input.chatId, {
       lastIntent: intent.intent,
-      lastUserMessage: normalizedText,
+      lastUserMessage: originalText,
       lastAssistantMessage: clarificationText,
     });
     return {
@@ -311,7 +323,7 @@ export async function handleConversationMessage(
     await deps.contextStore.upsert(input.chatId, {
       lastIntent: intent.intent,
       lastTopic: capabilityLabel,
-      lastUserMessage: normalizedText,
+      lastUserMessage: originalText,
       lastAssistantMessage: reply,
     });
     return {
@@ -340,7 +352,7 @@ export async function handleConversationMessage(
       lastIntent: intent.intent,
       lastPlaybookId: resolution.playbook?.id ?? null,
       lastTopic: intent.topic ?? ctxRecord?.lastTopic ?? null,
-      lastUserMessage: normalizedText,
+      lastUserMessage: originalText,
       lastAssistantMessage: reply,
     });
     return {
@@ -370,6 +382,12 @@ export async function handleConversationMessage(
 
   const execution = await deps.startPlaybookExecution({
     chatId: input.chatId,
+    telegramUpdateId: input.updateId ?? null,
+    telegramMessageId: input.messageId ?? null,
+    originalMessage: originalText,
+    normalizedMessage: normalizedText,
+    languageResourceVersion: LANGUAGE_RESOURCE_VERSION,
+    interpretationSource: intent.source,
     playbookId: playbookEntry.id,
     playbookVersion: playbookEntry.version,
     intent: intent.intent,
@@ -394,7 +412,7 @@ export async function handleConversationMessage(
     lastIntent: intent.intent,
     lastPlaybookId: playbookEntry.id,
     lastExecutionId: execution.id,
-    lastUserMessage: normalizedText,
+    lastUserMessage: originalText,
   };
 
   try {
@@ -886,7 +904,7 @@ export async function handleConversationMessage(
       }
 
       case "GET_RESEARCH_INFORMATION": {
-        capabilitiesInvoked.push("searchStoredNews", "searchStoredDocuments", "askAi");
+        capabilitiesInvoked.push("searchStoredNews", "searchStoredDocuments", "liveAcademicSearch", "safePageRetrieval", "askAi");
         const query = intent.topic ?? normalizedText;
         const since = new Date(now.getTime() - 30 * 24 * 3_600_000);
         const [newsMatches, docMatches] = await Promise.all([
@@ -895,9 +913,34 @@ export async function handleConversationMessage(
             ? deps.searchStoredDocuments(query).catch(() => [])
             : Promise.resolve([]),
         ]);
+        const acquisition = await deps.acquireIntelligence({
+          query,
+          since,
+          until: now,
+          storedLimit: 4,
+          includeLiveAcademic: true,
+          includeLiveWeb: Boolean(config.BRAVE_SEARCH_API_KEY),
+        }).catch(() => null);
+        const liveAcademic = acquisition?.liveAcademic?.available ? acquisition.liveAcademic : null;
+        const liveWeb = acquisition?.liveWeb?.available ? acquisition.liveWeb : null;
+        const firstLiveUrl =
+          liveAcademic?.results.find((result) => /^https?:\/\//i.test(result.url))?.url
+          ?? liveWeb?.results.find((result) => /^https?:\/\//i.test(result.url))?.url
+          ?? null;
+        const deepResult = firstLiveUrl ? await deps.deepInvestigateUrl(firstLiveUrl).catch(() => null) : null;
 
-        const disclosure =
-          "Note: PIOS does not yet have an external academic paper discovery engine or full research library. Below is grounded in stored items and general knowledge only.";
+        const disclosure = [
+          "Note: PIOS separates stored evidence, live discovery, and deep page retrieval.",
+          liveAcademic?.results.length
+            ? "Academic results below are live discovery metadata/snippets, not independently verified claims."
+            : "No live academic results were available.",
+          liveWeb?.results.length
+            ? "General web results below are discovery snippets, not independently verified claims."
+            : "Live general web search is unavailable or returned no usable results.",
+          deepResult?.extractedText
+            ? "The top result was retrieved through the SSRF-safe article boundary and its extracted text is available for this answer."
+            : "No full article text was retrieved; citations remain at discovery/snippet level.",
+        ].join("\n");
 
         try {
           const system = await deps.loadPrompt("core-agent", {}, "system");
@@ -908,6 +951,15 @@ export async function handleConversationMessage(
             docMatches.length > 0
               ? `Stored document matches:\n${docMatches.map((d) => `- ${d.filename}: ${d.excerpt.slice(0, 200)}`).join("\n")}`
               : "Stored document matches: none",
+            liveAcademic?.results.length
+              ? `Live academic discovery:\n${liveAcademic.results.map((r) => `- ${r.title} (${r.publisher}, ${r.publishedAt ?? "date unknown"}) ${r.url}\n  Snippet: ${r.snippet}`).join("\n")}`
+              : "Live academic discovery: none",
+            liveWeb?.results.length
+              ? `Live web discovery:\n${liveWeb.results.map((r) => `- ${r.title} (${r.publisher}) ${r.url}\n  Snippet: ${r.snippet}`).join("\n")}`
+              : "Live web discovery: unavailable or none",
+            deepResult?.extractedText
+              ? `Deep retrieved text (${deepResult.url}):\n${deepResult.extractedText.slice(0, 3500)}`
+              : "Deep retrieved text: none",
           ].join("\n\n");
 
           const answer = await deps.askAi({
@@ -1277,7 +1329,7 @@ export async function handleConversationMessage(
             systemInstruction: [
               system.text,
               "",
-              "Note on capabilities: The PIOS orchestrator handles stored RSS/Atom news briefs, story links/explanations, topic watches (/watch), runtime introspection, conversational style preferences, and document upload/search/delete (/docsearch, /docdelete). Do not claim those active features do not exist. PIOS does NOT have direct Twitter/X, Gmail, or calendar OAuth integrations yet — if the owner asks how to connect an external source like Twitter/X, explain honestly what works today (RSS/Atom feeds via news_sources or uploaded documents) and what practical options exist (e.g. a compatible RSS feed bridge or exporting/uploading content) without inventing unbuilt integrations.",
+              "Note on capabilities: The PIOS orchestrator handles stored RSS/Atom news briefs, story links/explanations, topic watches (/watch), runtime introspection, conversational style preferences, and document upload/search/delete (/docsearch, /docdelete). Do not claim those active features do not exist. PIOS does NOT have direct Twitter/X, Gmail, or calendar OAuth integrations yet. PIOS polls RSS/Atom feeds only when they are already registered and enabled in owner/operator-managed news_sources; there is no feed-registration command in Telegram and no OPML importer. Document uploads support TXT, text-based PDF, or DOCX when enabled and are stored for document search, not for feed monitoring or source registration. When explaining how to use RSS with PIOS, distinguish configured feeds PIOS already polls from generic RSS-reader instructions, and say that adding a feed requires owner/operator-side setup. Do not invent specific feed URLs or claim a feed was added or is active unless verified. For external sources such as Twitter/X, explain honestly what works today without inventing unbuilt integrations.",
               styleGuidanceLines.length > 0 ? `Owner style preferences: ${styleGuidanceLines.join(" ")}` : "",
             ]
               .filter(Boolean)
@@ -1313,8 +1365,8 @@ export async function handleConversationMessage(
                   "PIOS doesn't have a built-in Twitter/X API integration yet.",
                   "",
                   "What works right now:",
-                  "• **RSS/Atom feeds:** PIOS ingests public RSS/Atom feeds via `news_sources` (if you convert a feed or blog into a standard RSS URL and register it safely, PIOS can poll it).",
-                  "• **Document uploads:** You can upload exported posts or notes as `.txt`, `.pdf`, or `.docx` in Telegram when `DOCUMENTS_ENABLED=true` and search them with `/docsearch`.",
+                  "• **RSS/Atom feeds:** PIOS polls public feeds that are already registered and enabled in owner/operator-managed `news_sources`. New feed registration requires owner/operator-side setup; there is no Telegram feed-registration command or OPML import.",
+                  "• **Document uploads:** When enabled, Telegram accepts `.txt`, text-based `.pdf`, and `.docx` for document search with `/docsearch`; uploads do not register or monitor news feeds.",
                   "",
                   "Direct personal Twitter/X timeline syncing would require an explicit integration module in a future update.",
                 ].join("\n")

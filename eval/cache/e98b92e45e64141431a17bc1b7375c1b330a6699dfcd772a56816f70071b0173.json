@@ -1,0 +1,8 @@
+{
+  "deterministicIntent": "UNSUPPORTED_CAPABILITY",
+  "finalIntent": "UNSUPPORTED_CAPABILITY",
+  "source": "deterministic",
+  "playbook": "general-conversation",
+  "needsClarification": false,
+  "confidence": 0.94
+}

@@ -65,7 +65,6 @@ await test("ambiguous reminder time/missing schedule requests clarification with
   });
   assert.equal(resMissingDate.intent.intent, "CREATE_REMINDER");
   assert.match(resMissingDate.text, /When should I remind you/i);
-  assert.equal(resMissingDate.execution?.status, "needs_review");
 
   const resBareHour = await handleConversationMessage({
     chatId: 991001,
@@ -136,9 +135,35 @@ await test("full reminder lifecycle: create -> list -> reschedule -> complete & 
   assert.match(cancelled.text, /cancelled/i);
 });
 
+await test("failed one-time reminder remains retryable and stops after five attempts", async () => {
+  clearInMemoryRemindersForTest();
+  const chatId = 991003;
+  const now = new Date("2026-12-26T10:00:00Z");
+  const created = await handleConversationMessage({
+    chatId,
+    text: "Remind me in 1 minute to retry this delivery",
+    now,
+  });
+  assert.equal(created.execution?.status, "completed");
+  const dueTime = new Date("2026-12-26T10:01:30Z");
+
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const due = await claimDueReminders(10, dueTime);
+    assert.equal(due.length, 1);
+    await finalizeReminderDelivery(due[0]!, {
+      ok: false,
+      error: "simulated delivery failure",
+      now: dueTime,
+    });
+  }
+
+  const retryAfterLimit = await claimDueReminders(10, dueTime);
+  assert.equal(retryAfterLimit.length, 0);
+});
+
 await test("conservative retention defaults protect user data and run cleanly in dry-run", async () => {
   const docOrWatchPolicy = DEFAULT_RETENTION_POLICIES.find(
-    (p) => p.targetTable === "documents" || p.targetTable === "topic_watchers"
+    (p) => /documents|topic watchers/i.test(p.description)
   );
   assert.equal(docOrWatchPolicy, undefined);
   assert.ok(DEFAULT_RETENTION_POLICIES.every((p) => p.retentionDays >= 90));

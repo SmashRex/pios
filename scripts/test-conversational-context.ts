@@ -18,11 +18,13 @@ const [
   { isDatabaseConfigured },
   { isPlaybookDbPersistenceEnabled },
   { handleConversationMessage },
+  { resolveIntentDeterministic },
   { formatStoryExplanationResponse, formatWatchListResponse, toTelegramHtml },
 ] = await Promise.all([
   import("../src/config.js"),
   import("../src/intelligence/playbooks/executor.js"),
   import("../src/intelligence/interaction/conversation-service.js"),
+  import("../src/intelligence/interaction/intent-resolver.js"),
   import("../src/intelligence/interaction/response-formatter.js"),
 ]);
 
@@ -224,6 +226,77 @@ const commonDeps = {
   },
   searchStoredNews: async () => [],
 };
+
+await test("contextual how-to follow-up stays conversational instead of becoming a news search", async () => {
+  const previousTurn = {
+    lastIntent: "GENERAL_CONVERSATION",
+    lastTopic: "RSS feeds",
+    lastAssistantMessage:
+      "An RSS feed delivers updated content from a publisher into a reader.",
+  };
+  const followUp = resolveIntentDeterministic(
+    "How would I use that to follow AI news",
+    previousTurn
+  );
+  assert.equal(followUp?.intent, "GENERAL_CONVERSATION");
+  assert.equal(followUp?.recommendedPlaybookId, "general-conversation");
+
+  const repliedFollowUp = resolveIntentDeterministic(
+    "How would I use it to follow AI news",
+    {
+      isReply: true,
+      repliedText: previousTurn.lastAssistantMessage,
+      repliedEntityType: null,
+    }
+  );
+  assert.equal(repliedFollowUp?.intent, "GENERAL_CONVERSATION");
+  assert.equal(repliedFollowUp?.recommendedPlaybookId, "general-conversation");
+
+  const contextFreeFollowUp = resolveIntentDeterministic(
+    "How would I use it to follow AI news"
+  );
+  assert.equal(contextFreeFollowUp?.intent, "GENERAL_CONVERSATION");
+  assert.equal(contextFreeFollowUp?.recommendedPlaybookId, "general-conversation");
+
+  const directNewsRequest = resolveIntentDeterministic(
+    "What are the latest developments in artificial intelligence?",
+    previousTurn
+  );
+  assert.equal(directNewsRequest?.intent, "GET_CATEGORY_NEWS");
+  assert.equal(directNewsRequest?.recommendedPlaybookId, "news-intelligence");
+});
+
+await test("general conversation prompt distinguishes configured RSS feeds from unsupported OPML import", async () => {
+  const state = { json: null as string | null };
+  const contextStore = createIsolatedStore(state);
+  await contextStore.upsert(CHAT_ID, {
+    lastIntent: "GENERAL_CONVERSATION",
+    lastTopic: "RSS feeds",
+    lastUserMessage: "What is an RSS feed?",
+    lastAssistantMessage: "An RSS feed delivers publisher updates into a reader.",
+  });
+
+  let systemInstruction = "";
+  const result = await handleConversationMessage(
+    { chatId: CHAT_ID, text: "How would I use it to follow AI news" },
+    {
+      contextStore,
+      askAi: async (request) => {
+        systemInstruction = request.systemInstruction ?? "";
+        return {
+          text: "PIOS polls feeds that are already configured.",
+          modelId: "mock-gemini",
+          latencyMs: 1,
+        };
+      },
+    }
+  );
+
+  assert.equal(result.intent.intent, "GENERAL_CONVERSATION");
+  assert.match(systemInstruction, /already registered and enabled.*news_sources/i);
+  assert.match(systemInstruction, /no feed-registration command in Telegram and no OPML importer/i);
+  assert.match(systemInstruction, /not for feed monitoring or source registration/i);
+});
 
 // Existing durability regression suite (Turns 1–6)
 await test("Turn 1: generates brief and persists lastBriefId + outbound context", async () => {
@@ -697,6 +770,14 @@ await test("Scenario 8: presentation checks for news, links, watch list, explana
   assert.match(summaryOnly, /\*\*Source:\*\* OpenAI News · 14 October/);
   assert.match(summaryOnly, /couldn't retrieve the full article text/i);
   assert.doesNotMatch(summaryOnly, /https?:\/\//);
+
+  const extractedText = formatStoryExplanationResponse({
+    item: savedBriefItems[1]!,
+    explanationText: "**What happened**\nThe source page text was available.",
+    usedPage: true,
+  });
+  assert.match(extractedText, /text extracted from the source page/i);
+  assert.doesNotMatch(extractedText, /couldn't retrieve the full article text/i);
 
   // Safe Telegram HTML escaping protects against untrusted HTML in RSS titles
   const safeHtml = toTelegramHtml("**🤖 A & B <script>alert(1)</script>**");

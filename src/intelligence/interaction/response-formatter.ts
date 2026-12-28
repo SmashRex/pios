@@ -329,8 +329,14 @@ export function formatStoryExplanationResponse(params: {
       "",
       "ℹ️ Based on the stored headline and feed summary — I couldn't retrieve the full article text. Ask \"original link\" if you'd like the source URL."
     );
-  } else if (stylePreferences?.verbosity !== "brief") {
-    lines.push("", "💡 Ask \"original link\" if you'd like to read the full source page.");
+  } else {
+    lines.push(
+      "",
+      "ℹ️ Based on text extracted from the source page, not only the stored headline and feed summary."
+    );
+    if (stylePreferences?.verbosity !== "brief") {
+      lines.push("", "💡 Ask \"original link\" if you'd like to read the full source page.");
+    }
   }
 
   return applyStylePreferencesToText(lines.join("\n"), stylePreferences);

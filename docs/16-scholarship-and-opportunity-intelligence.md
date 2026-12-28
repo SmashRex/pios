@@ -2,7 +2,7 @@
 
 ## Existing state
 
-**NOT IMPLEMENTED.** There is no scholarship/opportunity entity, deadline engine, eligibility evaluator, application-preparation workflow or reminder. “Opportunities” is a brief category; scholarships/programmes are hardcoded in owner interests and prompt guidance only.
+**NOT IMPLEMENTED.** There is no scholarship/opportunity entity, official-source discovery, deadline engine, or eligibility evaluator. The general reminder system can remind the owner about a scholarship task, but it does not discover or assess scholarships. “Opportunities” is a brief category; scholarships/programmes are hardcoded in owner interests and prompt guidance only.
 
 ## Planned behavior
 

@@ -1,0 +1,8 @@
+{
+  "deterministicIntent": "CREATE_TOPIC_WATCH",
+  "finalIntent": "CREATE_TOPIC_WATCH",
+  "source": "deterministic",
+  "playbook": "topic-monitoring",
+  "needsClarification": false,
+  "confidence": 0.92
+}

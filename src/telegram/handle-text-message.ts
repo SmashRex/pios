@@ -4,7 +4,7 @@ import { handleConversationMessage } from "../intelligence/interaction/conversat
 import { updatePlaybookDeliveryStatus } from "../intelligence/playbooks/executor.js";
 import { findWhatAReplyRefersTo } from "./find-what-a-reply-refers-to.js";
 import { linkMessageToEntity } from "./message-entity-links.js";
-import { replyAndStore } from "./store.js";
+import { replyAndStore, TelegramDeliveryError } from "./store.js";
 
 export type HandleTextMessageDeps = {
   findWhatAReplyRefersTo: typeof findWhatAReplyRefersTo;
@@ -41,6 +41,7 @@ export async function handleTextMessage(
   const result = await deps.handleConversationMessage({
     chatId: ctx.chat.id,
     messageId: message.message_id,
+    updateId: ctx.update.update_id,
     text: message.text,
     repliedToMessageId: repliedToId,
     repliedEntity: found?.entity ?? null,
@@ -49,7 +50,7 @@ export async function handleTextMessage(
   });
 
   console.log(
-    `[orchestrator] intent=${result.intent.intent} (${result.intent.source}) playbook=${result.playbookId ?? "none"}:${result.playbookStatus} execution=${result.execution?.status ?? "none"}`
+    `[orchestrator] update=${ctx.update.update_id} chat=${ctx.chat.id} message=${message.message_id} intent=${result.intent.intent} (${result.intent.source}) playbook=${result.playbookId ?? "none"}:${result.playbookStatus} execution=${result.execution?.status ?? "none"}`
   );
 
   let sent: Awaited<ReturnType<typeof replyAndStore>> | undefined;
@@ -58,7 +59,10 @@ export async function handleTextMessage(
       disableLinkPreview: result.disableLinkPreview,
     });
   } catch (err) {
-    const errorMsg = err instanceof Error ? err.message : "Telegram delivery failed";
+    const isDeliveryFailure = err instanceof TelegramDeliveryError;
+    const errorMsg = isDeliveryFailure
+      ? `Telegram delivery failed: ${err.message}`
+      : `Outgoing persistence or Telegram delivery failed: ${err instanceof Error ? err.message : "unknown error"}`;
     if (result.execution?.id) {
       await deps.updatePlaybookDeliveryStatus(result.execution.id, {
         deliveryStatus: "failed",

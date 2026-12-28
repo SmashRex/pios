@@ -1,0 +1,8 @@
+{
+  "deterministicIntent": "GET_SYSTEM_INFO",
+  "finalIntent": "GET_SYSTEM_INFO",
+  "source": "deterministic",
+  "playbook": "general-conversation",
+  "needsClarification": false,
+  "confidence": 0.96
+}

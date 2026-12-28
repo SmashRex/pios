@@ -13,7 +13,7 @@
 ├── drizzle.config.ts                 # Drizzle Kit config (DATABASE_URL)
 ├── docs/                             # Maintained technical & roadmap docs (00–25)
 ├── drizzle/
-│   ├── 0000_*.sql ... 0011_*.sql     # 12 additive PostgreSQL migrations
+│   ├── 0000_*.sql ... 0014_*.sql     # 15 additive PostgreSQL migration entries
 │   └── meta/                         # Drizzle snapshots & migration journal
 ├── playbooks/
 │   ├── core/                         # general-conversation.md, research-methodology.md
@@ -35,7 +35,7 @@
 └── src/
     ├── ai/                           # Gemini REST adapter, task routing, usage tracking & prompt loader
     ├── brief/                        # Stored-news brief selection, persistence & item explanation
-    ├── db/                           # PostgreSQL pool & 17-table Drizzle schema
+    ├── db/                           # PostgreSQL pool & Drizzle schema
     ├── documents/                    # Opt-in TXT/PDF/DOCX extraction, search & deletion
     ├── email/                        # Optional Resend email adapter
     ├── intelligence/

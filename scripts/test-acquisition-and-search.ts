@@ -113,6 +113,87 @@ await test("adversarial ranking rejects stopwords-only, enforces Nigeria anchor,
   assert.equal(inferStoryCategory(fixtures[0]!), "Science");
 });
 
+await test("specific multiword topics reject one-token false positives while explicit topic unions remain inclusive", () => {
+  const now = new Date("2026-12-26T10:00:00Z");
+  const smallModelFixtures = [
+    {
+      id: "relevant",
+      title: "Small language models improve edge-device summarization",
+      summary: "A benchmark compares small language models for on-device tasks.",
+      url: "https://example.com/small-language-models",
+      source: "Research blog",
+      trustTier: 1,
+      publishedAt: now,
+      firstSeenAt: now,
+    },
+    {
+      id: "small-only",
+      title: "How a small wealth firm puts ChatGPT to work",
+      summary: "A small company automates paperwork with ChatGPT.",
+      url: "https://example.com/small-wealth-firm",
+      source: "OpenAI news",
+      trustTier: 1,
+      publishedAt: now,
+      firstSeenAt: now,
+    },
+    {
+      id: "language-only",
+      title: "Announcing TypeScript 7.1",
+      summary: "Today we are releasing a language that builds on JavaScript.",
+      url: "https://example.com/typescript",
+      source: "TypeScript blog",
+      trustTier: 1,
+      publishedAt: now,
+      firstSeenAt: now,
+    },
+    {
+      id: "models-only",
+      title: "From better models to faster inference with Etched",
+      summary: "OpenAI models sped up inference on specialized chips.",
+      url: "https://example.com/etched",
+      source: "OpenAI news",
+      trustTier: 1,
+      publishedAt: now,
+      firstSeenAt: now,
+    },
+  ];
+
+  const smallModelMatches = rankAndFilterNewsMatches(smallModelFixtures, {
+    topic: "small language models",
+  });
+  assert.deepEqual(smallModelMatches.map((item) => item.id), ["relevant"]);
+
+  const unionMatches = rankAndFilterNewsMatches(
+    smallModelFixtures.concat([
+      {
+        id: "technology-only",
+        title: "TypeScript tooling update",
+        summary: "A technology update for software developers.",
+        url: "https://example.com/tech-update",
+        source: "Technology blog",
+        trustTier: 1,
+        publishedAt: now,
+        firstSeenAt: now,
+      },
+    ]),
+    { topic: "AI and technology" }
+  );
+  assert.ok(unionMatches.some((item) => item.id === "technology-only"));
+});
+
+await test("stored-news time windows do not admit old published stories merely re-seen during the window", () => {
+  const dialect = new PgDialect();
+  const { whereClause } = buildStoredNewsWhereClause({
+    since: new Date("2026-12-26T00:00:00Z"),
+    until: new Date("2026-12-26T23:59:59Z"),
+    topic: "AI",
+  });
+  const compiled = dialect.sqlToQuery(whereClause ?? eq(newsSources.enabled, true));
+  assert.match(compiled.sql, /published_at"\s+is null/i);
+  assert.match(compiled.sql, /first_seen_at"\s*>=/i);
+  assert.match(compiled.sql, /published_at"\s*>=/i);
+});
+
 await test("LiveSearchProvider parses arXiv Atom & Crossref JSON cleanly and unconfigured web search fails closed", async () => {
   const arxivXml = `<?xml version="1.0" encoding="UTF-8"?>
     <feed xmlns="http://www.w3.org/2005/Atom">
@@ -148,7 +229,7 @@ await test("LiveSearchProvider parses arXiv Atom & Crossref JSON cleanly and unc
 
   const unconfigured = new UnconfiguredWebSearchProvider();
   assert.equal(unconfigured.isConfigured(), false);
-  const webRes = await unconfigured.search("anything");
+  const webRes = await unconfigured.search();
   assert.equal(webRes.available, false);
   assert.deepEqual(webRes.results, []);
   assert.match(webRes.error ?? "", /not configured/i);

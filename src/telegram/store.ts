@@ -4,6 +4,13 @@ import { telegramMessages } from "../db/schema.js";
 import { isOverlapped } from "./track-overlapping-messages.js";
 import { toTelegramHtml } from "../intelligence/interaction/response-formatter.js";
 
+export class TelegramDeliveryError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TelegramDeliveryError";
+  }
+}
+
 // Saves an incoming message. Returns false if it was already stored (a duplicate).
 export async function saveIncoming(ctx: Context): Promise<boolean> {
   const msg = ctx.message;
@@ -52,29 +59,37 @@ export async function replyAndStore(
   };
 
   let sent;
-  if (options.plainText || !text.includes("**")) {
-    sent = await ctx.reply(text, baseOptions);
-  } else {
-    try {
-      sent = await ctx.reply(toTelegramHtml(text), {
-        ...baseOptions,
-        parse_mode: "HTML",
-      });
-    } catch {
-      sent = await ctx.reply(text.replace(/\*\*([^*\n]+)\*\*/g, "$1"), baseOptions);
+  try {
+    if (options.plainText || !text.includes("**")) {
+      sent = await ctx.reply(text, baseOptions);
+    } else {
+      try {
+        sent = await ctx.reply(toTelegramHtml(text), {
+          ...baseOptions,
+          parse_mode: "HTML",
+        });
+      } catch {
+        sent = await ctx.reply(text.replace(/\*\*([^*\n]+)\*\*/g, "$1"), baseOptions);
+      }
     }
+  } catch (err) {
+    throw new TelegramDeliveryError(err instanceof Error ? err.message : "Telegram send failed");
   }
 
-  await db
-    .insert(telegramMessages)
-    .values({
-      direction: "out",
-      chatId: sent.chat.id,
-      messageId: sent.message_id,
-      replyToMessageId: quote ? (incomingMessageId ?? null) : null,
-      text,
-    })
-    .onConflictDoNothing();
+  try {
+    await db
+      .insert(telegramMessages)
+      .values({
+        direction: "out",
+        chatId: sent.chat.id,
+        messageId: sent.message_id,
+        replyToMessageId: quote ? (incomingMessageId ?? null) : null,
+        text,
+      })
+      .onConflictDoNothing();
+  } catch (err) {
+    console.warn("[telegram] outgoing message delivered but persistence failed:", (err as Error).message);
+  }
 
   return sent;
 }

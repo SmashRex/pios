@@ -7,7 +7,7 @@
 1. Logs update/chat identifiers and rejects any chat not equal to `TELEGRAM_OWNER_CHAT_ID1`.
 2. Serializes updates by chat via `@grammyjs/runner` (`sequentialize`) and tracks in-process overlap.
 3. Calls `saveIncoming`; unique DB constraints (`update_id`, `(chat_id, message_id)`) suppress duplicate updates cleanly before handlers execute.
-4. Routes explicit slash commands (`/start`, `/brief`, `/watch`, `/docsearch`, `/docdelete`) and opt-in document uploads BEFORE the natural-language orchestrator.
+4. Routes explicit slash commands (`/start`, `/brief`, `/watch`, `/docsearch`, `/docdelete`, `/remind`) and opt-in document uploads BEFORE the natural-language orchestrator.
 5. Delegates all other incoming text & replies to `handleTextMessage()` -> `handleConversationMessage()`.
 
 ## Conversational context & delivery telemetry
@@ -25,13 +25,14 @@
 | `/start` | Sends online status message and chat ID. |
 | `/brief` / `/brief <hours>` | Builds/reuses stored-news brief in `OWNER_TIME_ZONE`. |
 | `/watch add|list|remove` or natural language ("Monitor AI agents") | Lists, creates, or removes literal keyword watchers. |
+| `/remind <text>`, list/done/cancel natural-language requests | Creates, lists, reschedules, completes, or cancels persistent reminders in `OWNER_TIME_ZONE`. |
 | TXT/PDF/DOCX upload, `/docsearch <q>`, `/docdelete <uuid>` | When `DOCUMENTS_ENABLED=true`, parses, searches, or deletes stored plaintext documents. |
 | Category/topic/time news ("AI and technology news", "What is happening in Nigeria AI space") | Searches stored feeds via word-boundary ranking (`stored-news-search.ts`) and formats clean Unicode with per-item category emoji and trust badge (`official source` / `reputable press`) — never unsolicited links. |
 | "Explain 2", "link for 2", "original link", direct Telegram reply | Resolves numbered or active story accurately from `telegram_message_contexts` or `conversation_context`; links return canonical URLs directly without triggering story explanations. |
 | Style directives ("Send emojis", "Be brief", "Explain more", "Use simple English", "Structure your answers", "No emojis") | Persists `conversation_context.style_preferences` and shapes formatting/prompts across turns. |
 | Self-awareness ("What AI model are you using?", "Which feeds do you monitor?") | `GET_SYSTEM_INFO` inspects verified `GEMINI_MODELS`, task routing order, daily DB usage, playbooks, and `news_sources`. |
 | Short elliptical follow-ups ("How", "Why?", "Which one?") & integration how-to ("How can I make you see my Twitter feed?") | Uses `repliedText` + recent user/assistant messages; answers integration questions constructively (RSS/Atom, `/watch`, doc uploads) and gracefully falls back if Gemini is unavailable. |
-| Planned capabilities (scholarships, career/CV, NITDA policy version diffing, reminders) | Fail closed honestly via planned playbooks or descriptive `UNSUPPORTED_CAPABILITY` topic. |
+| Planned capabilities (scholarships, career/CV, NITDA policy version diffing) | Fail closed honestly via planned playbooks or descriptive `UNSUPPORTED_CAPABILITY` topic. |
 
 ## Modes
 

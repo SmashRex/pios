@@ -1,0 +1,8 @@
+{
+  "deterministicIntent": "UNSUPPORTED_CAPABILITY",
+  "finalIntent": "UNSUPPORTED_CAPABILITY",
+  "source": "deterministic",
+  "playbook": null,
+  "needsClarification": false,
+  "confidence": 0.94
+}

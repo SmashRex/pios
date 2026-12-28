@@ -347,6 +347,12 @@ export const playbookExecutions = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     chatId: bigint("chat_id", { mode: "number" }),
+    telegramUpdateId: bigint("telegram_update_id", { mode: "number" }),
+    telegramMessageId: bigint("telegram_message_id", { mode: "number" }),
+    originalMessage: text("original_message"),
+    normalizedMessage: text("normalized_message"),
+    languageResourceVersion: text("language_resource_version"),
+    interpretationSource: text("interpretation_source"),
     playbookId: text("playbook_id").notNull(),
     playbookVersion: text("playbook_version").notNull(),
     intent: text("intent").notNull(),
@@ -424,7 +430,7 @@ export const emailDeliveries = pgTable(
 );
 
 export type ReminderRecurrence = "none" | "daily" | "weekly" | "monthly";
-export type ReminderStatus = "pending" | "sent" | "completed" | "cancelled" | "paused";
+export type ReminderStatus = "pending" | "sent" | "completed" | "cancelled" | "paused" | "failed";
 export type ReminderUrgency = "normal" | "urgent";
 export type ReminderNotifyChannel = "telegram" | "email" | "both";
 

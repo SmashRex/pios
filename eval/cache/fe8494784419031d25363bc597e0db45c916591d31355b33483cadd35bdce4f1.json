@@ -1,0 +1,8 @@
+{
+  "deterministicIntent": "GET_CATEGORY_NEWS",
+  "finalIntent": "GET_CATEGORY_NEWS",
+  "source": "deterministic",
+  "playbook": "news-intelligence",
+  "needsClarification": false,
+  "confidence": 0.92
+}

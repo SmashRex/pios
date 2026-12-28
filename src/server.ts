@@ -58,8 +58,7 @@ export function buildServer(bot: Bot) {
       request.log.error({ code: cause?.code, cause: cause?.message }, "db health check failed");
       return reply.code(500).send({
         status: "error",
-        code: cause?.code,
-        cause: cause?.message,
+        message: "Database health check failed",
       });
     }
   });

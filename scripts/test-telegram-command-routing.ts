@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import type { BotFullInfo, Update } from "grammy/types";
+import type { Update } from "grammy/types";
 import type { BriefResult } from "../src/brief/get-brief.js";
 
 process.env.NODE_ENV = "test";
@@ -158,16 +158,7 @@ bot.botInfo = {
   can_join_groups: false,
   can_read_all_group_messages: false,
   supports_inline_queries: false,
-  can_connect_to_business: false,
-  has_main_web_app: false,
-  has_topics_enabled: false,
-  allows_users_to_create_topics: false,
-  can_manage_bots: false,
-  supports_join_request_queries: false,
-  supports_guest_queries: false,
-  needs_inline_query_location: false,
-  has_topic_sidebar: false,
-} satisfies BotFullInfo;
+} as typeof bot.botInfo;
 
 try {
   await test("/start reaches its dedicated handler", async () => {

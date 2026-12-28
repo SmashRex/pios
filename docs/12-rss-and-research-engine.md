@@ -2,7 +2,7 @@
 
 ## Existing collector & stored-news search (VERIFIED IN CODE)
 
-PIOS uses RSS/Atom/RDF ingestion plus deterministic word-boundary stored-news search (no external live web search or semantic claim verification yet):
+PIOS uses RSS/Atom/RDF ingestion plus deterministic stored-news search and explicitly separated live discovery:
 
 1. Sources live in `news_sources` (`trust_tier` 1 official, 2 reputable press, 3 community). `scripts/add-test-news-sources.ts` seeds sources idempotently (`onConflictDoNothing`), including live-verified Nigerian feeds **FMCIDE Nigeria** (`https://fmcide.gov.ng/feed/`, Tier 1) and **TechCabal** (`https://techcabal.com/feed/`, Tier 2). Note: `NITDA` (`https://nitda.gov.ng/feed/`) fails upstream because NITDA migrated to a Next.js HTML frontend (`/media/news`) without an RSS/Atom XML endpoint (`unexpected response content type`).
 2. `checkDueSources()` checks enabled due feeds sequentially through `src/news/safe-http-fetch.ts` (SSRF-safe URL validation, public-IP/DNS pinning, 3-redirect limit, 20s timeout, 8 MB limit, XML content-type validation, conditional `ETag`/`If-Modified-Since`, exponential backoff).
@@ -14,6 +14,14 @@ PIOS uses RSS/Atom/RDF ingestion plus deterministic word-boundary stored-news se
    - Infers each story's individual category (`inferStoryCategory`) so mixed feeds never stamp `🤖` (`AI`) onto a `NASA` (`Science`) story.
    - Formats attribution with trust-tier badges (` · official source`, ` · reputable press`) without unsolicited URLs unless requested.
 5. Scheduled `collect_news` checks due feeds and runs `queueTopicWatcherMatches()` over items whose `first_seen_at` falls in the preceding 60 minutes (up to 500 items), matching normalized literal keywords in `topic_watchers` against `title + summary`.
+
+## Live acquisition and providers
+
+- `acquireIntelligence()` distinguishes stored-news matches, live academic discovery, live web discovery, and SSRF-safe deep page investigation.
+- arXiv and Crossref providers implement public APIs and normalize title, URL, publisher, publication date, snippet, retrieval status, and evidence status.
+- Brave Web Search is optional through `BRAVE_SEARCH_API_KEY`; without configuration PIOS fails closed and reports that live general web search is unavailable.
+- `TAVILY_API_KEY` is reserved in configuration but no Tavily provider is currently implemented.
+- Live results remain `discovered_snippet`; the application must not present a snippet as a fully retrieved article or independently verified claim.
 
 ## SSRF / HTTP security boundary
 

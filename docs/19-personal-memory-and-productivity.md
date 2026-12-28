@@ -3,7 +3,7 @@
 ## Existing state
 
 - **Conversational context & preferences (`IMPLEMENTED` in Layer 4):** PIOS persists per-chat conversational memory (`conversation_context` — `lastBriefId`, active story metadata, recent user/assistant turns, and persistent `style_preferences`: emojis, verbosity, plain English, structure) plus message-specific item snapshots (`telegram_message_contexts`) and entity links (`telegram_message_entity_links`).
-- **Schedules, reminders & retention (`NOT IMPLEMENTED` — Layer 11):** No persistent reminder table, reminder scheduler handler, calendar OAuth, or automated message/brief/document retention cleanup job exists yet. Reminder and schedule requests cleanly classify as `UNSUPPORTED_CAPABILITY` (`topic: "schedule and reminders"`).
+- **Schedules and reminders (`IMPLEMENTED IN CODE` — Layer 11):** `reminders`, timezone-aware recurrence, `/remind` commands, natural-language create/list/reschedule/cancel/complete flows, and scheduled Telegram/email delivery exist. The retention implementation is conservative and mostly dry-run, with news/documents protected.
 
 ## Planned Layer 11 & memory scope
 

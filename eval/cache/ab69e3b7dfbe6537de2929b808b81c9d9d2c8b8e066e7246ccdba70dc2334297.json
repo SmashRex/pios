@@ -1,0 +1,8 @@
+{
+  "deterministicIntent": "DELETE_DOCUMENT",
+  "finalIntent": "DELETE_DOCUMENT",
+  "source": "deterministic",
+  "playbook": "document-intelligence",
+  "needsClarification": true,
+  "confidence": 0.85
+}

@@ -1,0 +1,8 @@
+{
+  "deterministicIntent": "GET_RESEARCH_INFORMATION",
+  "finalIntent": "GET_RESEARCH_INFORMATION",
+  "source": "deterministic",
+  "playbook": "research-methodology",
+  "needsClarification": false,
+  "confidence": 0.88
+}

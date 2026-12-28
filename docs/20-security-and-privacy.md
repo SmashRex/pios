@@ -9,7 +9,7 @@ This document distinguishes existing controls from proposed controls. It does no
 - **VERIFIED IN REPOSITORY:** `.gitignore` excludes `.env`. In `.env.example`, credential/sample-DSN values are replacement placeholders and non-secret configuration entries are example defaults. Never echo, commit, or attach live secrets.
 - **VERIFIED IN CODE:** scheduler and document commands are behind the existing owner-chat and duplicate-update middleware. `DOCUMENTS_ENABLED` defaults false.
 - **NOT IMPLEMENTED:** reusable user authorization, API authentication for future routes, per-user data partitioning, HTTP rate limiting, key rotation automation, backup encryption/runbook, or retention/deletion.
-- The root `/health/db` route is unauthenticated and returns database error code/cause text on failure; restrict diagnostic detail before public exposure.
+- The root `/health/db` route is unauthenticated. It now returns a safe generic public error message and logs operational database details only.
 
 ## Outbound feed/article fetch controls
 

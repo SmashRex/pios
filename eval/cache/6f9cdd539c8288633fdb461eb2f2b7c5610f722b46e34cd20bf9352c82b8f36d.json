@@ -1,0 +1,8 @@
+{
+  "deterministicIntent": "CREATE_REMINDER",
+  "finalIntent": "CREATE_REMINDER",
+  "source": "deterministic",
+  "playbook": "reminder-management",
+  "needsClarification": false,
+  "confidence": 0.95
+}

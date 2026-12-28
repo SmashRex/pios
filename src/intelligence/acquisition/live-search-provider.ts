@@ -38,6 +38,17 @@ function toArray<T>(val: T | T[] | undefined): T[] {
   return Array.isArray(val) ? val : [val];
 }
 
+function cleanText(value: string, maxLength: number): string | null {
+  const cleaned = htmlToPlainText(value, maxLength);
+  if (!cleaned) return null;
+  const text = cleaned
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLength)
+    .trim();
+  return text.length > 0 ? text : null;
+}
+
 export class ArxivLiveSearchProvider implements LiveSearchProvider {
   readonly id = "arxiv";
   readonly label = "arXiv Official Search API";

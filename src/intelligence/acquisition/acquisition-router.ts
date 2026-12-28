@@ -80,11 +80,22 @@ export async function acquireIntelligence(
 }
 
 export async function deepInvestigateUrl(url: string) {
-  const body = await readStoryPage(url);
+  const result = await readStoryPage(url);
+  if (!result.ok) {
+    return {
+      url,
+      extractedText: null,
+      retrievalStatus: "discovered" as const,
+      evidenceStatus: "title_only" as const,
+      reason: result.reason,
+    };
+  }
   return {
     url,
-    extractedText: body,
-    retrievalStatus: body ? ("extracted" as const) : ("discovered" as const),
-    evidenceStatus: body ? ("page_extracted" as const) : ("title_only" as const),
+    extractedText: result.text,
+    retrievalStatus: "extracted" as const,
+    evidenceStatus: "page_extracted" as const,
+    finalUrl: result.finalUrl,
+    truncated: result.truncated,
   };
 }

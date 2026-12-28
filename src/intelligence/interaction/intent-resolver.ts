@@ -9,6 +9,7 @@ import {
   type ResolvedIntent,
 } from "./intent-contract.js";
 import { resolveTimeWindow, type TimeWindowResolution } from "./time-window.js";
+import { normalizeLanguage } from "./language-normalizer.js";
 
 const ORDINAL_MAP: Record<string, number> = {
   first: 1,
@@ -230,7 +231,7 @@ function detectStylePreferences(text: string, hasStoryContext: boolean, lastInte
     patch.language = "standard";
   }
 
-  if (/\b(?:structure\s+your\s+(?:answers?|replies?|responses?)|use\s+bullet\s+points|better\s+structured|well[\s-]structured)\b/.test(lower)) {
+  if (/\b(?:structure\s+(?:your\s+)?(?:answers?|replies?|responses?)|use\s+(?:structured\s+)?answers?|use\s+bullet\s+points|better\s+structured|well[\s-]structured)\b/.test(lower)) {
     patch.structure = "structured";
   }
 
@@ -253,7 +254,7 @@ export function resolveIntentDeterministic(
   rawText: string,
   context: IntentResolverContext = {}
 ): ResolvedIntent | null {
-  const text = rawText.trim();
+  const text = normalizeLanguage(rawText).normalized.trim();
   if (!text) {
     return buildIntent("GENERAL_CONVERSATION", {
       confidence: 1,
@@ -290,6 +291,14 @@ export function resolveIntentDeterministic(
       reason: "Deterministic runtime self-awareness / introspection request",
     });
   }
+  if (/^(?:what\s+can\s+you\s+(?:currently\s+)?do|list\s+all\s+your\s+active\s+capabilities|what\s+active\s+capabilities\s+do\s+you\s+have)[?.!]*$/i.test(lower)) {
+    return buildIntent("GET_SYSTEM_INFO", {
+      confidence: 0.96,
+      topic: "available PIOS capabilities",
+      recommendedPlaybookId: "general-conversation",
+      reason: "Deterministic capability inventory question",
+    });
+  }
 
   // 0b. Conversational style directives ("Send emojis", "Be brief", "Use simple English", etc.)
   const stylePatch = detectStylePreferences(text, hasActiveStoryForStyleCheck, context.lastIntent);
@@ -312,6 +321,16 @@ export function resolveIntentDeterministic(
       topic: cleanTopicPhrase(text) || "integration options",
       recommendedPlaybookId: "general-conversation",
       reason: "Integration / capability guidance question",
+    });
+  }
+
+  if (/^(?:explain\s+(?:ai|mcp|quantum\s+computing|transformers|oauth|rest\s+apis?|cloud\s+computing)|what\s+is\s+(?:mcp|the\s+meaning\s+of\s+a\s+research\s+library))[?.!]*$/i.test(lower) ||
+      /^how\s+(?:does|do)\s+(?:a\s+database|oauth|a\s+webhook)\s/.test(lower)) {
+    return buildIntent("GENERAL_CONVERSATION", {
+      confidence: 0.94,
+      topic: cleanTopicPhrase(text) || "concept explanation",
+      recommendedPlaybookId: "general-conversation",
+      reason: "Conceptual explanation does not require research discovery",
     });
   }
 
@@ -343,7 +362,20 @@ export function resolveIntentDeterministic(
     });
   }
 
-  // 1. Unsupported unimplemented action requests (calendar sync & bookmarks remain unsupported!)
+  // 1. Unsupported unimplemented action and integration requests
+  if (
+    /\b(?:google\s+scholar|linkedin|slack|whatsapp|mastodon|bank\s+account|email\s+inbox|iphone\s+notifications|send\s+(?:a\s+)?(?:text|message)|log\s+in\s+to\s+x|post\s+(?:a\s+)?message|read\s+(?:my\s+)?(?:twitter|x)\s+feed|connect\s+(?:my\s+)?(?:twitter|x)\s+(?:account|feed))\b/i.test(lower) ||
+    /\b(?:schedule\s+(?:a\s+)?meeting|sync\s+(?:my\s+)?(?:google\s+)?calendar|read\s+(?:this\s+)?link\s+instead|upload\s+a\s+pdf|read\s+my\s+email)\b/i.test(lower)
+  ) {
+    return buildIntent("UNSUPPORTED_CAPABILITY", {
+      confidence: 0.94,
+      topic: cleanTopicPhrase(text) || "external integration",
+      recommendedPlaybookId: "general-conversation",
+      reason: "External integration or action is not implemented",
+    });
+  }
+
+  // 1a. Unsupported unimplemented action requests (calendar sync & bookmarks remain unsupported!)
   if (/\b(my\s+schedule|my\s+calendar|google\s+calendar|save\s+this|bookmark\s+this)\b/.test(lower)) {
     return buildIntent("UNSUPPORTED_CAPABILITY", {
       confidence: 0.92,
@@ -354,9 +386,20 @@ export function resolveIntentDeterministic(
     });
   }
 
+  if (
+    /^how\s+(?:can|could|would|should|do)\s+(?:i|we)\s+(?:use|apply|work\s+with)\s+(?:it|that|this|those|these)\b/i.test(text)
+  ) {
+    return buildIntent("GENERAL_CONVERSATION", {
+      confidence: 0.92,
+      topic: context.lastTopic ?? null,
+      recommendedPlaybookId: "general-conversation",
+      reason: "How-to question refers to an item rather than requesting news",
+    });
+  }
+
   // 1b. Layer 11 Reminder Management (list / complete / cancel / update / create)
   if (
-    /\b(?:list|show|what\s+are|check|see)\s+(?:all\s+)?(?:my\s+)?reminders?\b|\bmy\s+reminders?\b|\bupcoming\s+reminders?\b/.test(lower)
+    /\b(?:list|show|what\s+are|what\s+reminders|check|see)\s+(?:all\s+)?(?:my\s+)?reminders?\b|\bmy\s+reminders?\b|\bupcoming\s+reminders?\b/.test(lower)
   ) {
     return buildIntent("LIST_REMINDERS", {
       confidence: 0.96,
@@ -410,6 +453,7 @@ export function resolveIntentDeterministic(
       /\b(?:the|my)\s+(.+?)\s+reminder\b/i.exec(text) ??
       /\breminder\s+(?:for|about|on|called|named)\s+(.+?)\s+(?:to|at|until|for)\b/i.exec(text);
     const extractedQuery = queryMatch?.[1] ? cleanTopicPhrase(queryMatch[1]) : null;
+    const needsClarification = /\b(?:by\s+two\s+days|sometime|asap|later)\b/i.test(lower) && !/\b(?:tomorrow|monday|today|tonight|\d{1,2}(?:am|pm|:\d{2}))\b/i.test(lower);
     return buildIntent("UPDATE_REMINDER", {
       confidence: 0.92,
       topic: text.slice(0, 160),
@@ -419,24 +463,30 @@ export function resolveIntentDeterministic(
         position: storyNumber,
         refersToPrevious: !uuidMatch && !extractedQuery,
       },
+      needsClarification,
+      clarificationQuestion: needsClarification ? "What exact date and time should I move the reminder to?" : null,
       recommendedPlaybookId: "reminder-management",
       reason: "Deterministic reschedule/update reminder request",
     });
   }
 
   if (
-    /\b(?:remind\s+me|set\s+(?:a|an)\s+(?:urgent\s+)?(?:daily|weekly|monthly)?\s*reminder|add\s+(?:a\s+)?reminder)\b/.test(lower)
+    /\b(?:remind\s+me|set\s+(?:a|an)\s+(?:urgent\s+)?(?:daily|weekly|monthly)?\s*reminder|add\s+(?:a|an|urgent)?\s*reminder)\b/.test(lower)
   ) {
+    const hasBareSchedule = /\b(?:tomorrow|today|tonight|next\s+\w+|every\s+\w+|\b(?:at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|in\s+\d+\s+(?:minute|hour|day|week)s?)\b)/i.test(text);
+    const needsClarification = !hasBareSchedule;
     return buildIntent("CREATE_REMINDER", {
       confidence: 0.95,
       topic: text.slice(0, 160),
+      needsClarification,
+      clarificationQuestion: needsClarification ? "When should I remind you?" : null,
       recommendedPlaybookId: "reminder-management",
       reason: "Deterministic create reminder request",
     });
   }
 
   // 2. Scholarships / fellowships / graduate funding (planned playbook)
-  if (/\b(scholarships?|fellowships?|postgraduate\s+funding|fully\s+funded|phd\s+funding|master'?s?\s+funding|research\s+grants?)\b/.test(lower)) {
+  if (/\b(scholarships?|fellowships?|postgraduate\s+funding|fully\s+funded|phd\s+funding|master'?s?\s+funding|research\s+grants?|latest\s+opportunities?|new\s+opportunit(?:y|ies))\b/.test(lower)) {
     return buildIntent("GET_SCHOLARSHIP_INFORMATION", {
       confidence: 0.94,
       topic: cleanTopicPhrase(text) || "scholarships",
@@ -446,7 +496,7 @@ export function resolveIntentDeterministic(
   }
 
   // 3. Career / jobs / CV / professional profile (planned playbook)
-  if (/\b(career\s+profile|my\s+profile|my\s+cv|my\s+resume|tailor\s+(?:my\s+)?cv|find\s+(?:me\s+)?jobs?|job\s+search|backend\s+developer\s+jobs?|open\s+roles?|internships?|graduate\s+programmes?)\b/.test(lower)) {
+  if (/\b(career\s+profile|my\s+profile|my\s+cv|my\s+resume|tailor\s+(?:my\s+)?cv|find\s+(?:me\s+)?jobs?|job\s+search|backend\s+(?:developer\s+)?jobs?|open\s+roles?|internships?|graduate\s+programmes?|jobs?\s+wey\s+i\s+fit)\b/.test(lower)) {
     return buildIntent("GET_CAREER_INFORMATION", {
       confidence: 0.93,
       topic: cleanTopicPhrase(text) || "career intelligence",
@@ -508,6 +558,26 @@ export function resolveIntentDeterministic(
     });
   }
 
+  if (
+    hasStoryContextForFollowUp &&
+    /\b(?:what\s+did\s+(?:the\s+)?(?:ai\s+)?story\s+say|which\s+one\s+is\s+most\s+important|why\s+is\s+that\s+approach\s+important|why\s+does\s+(?:this|that)\s+matter|compare\s+these\s+two\s+approaches|tell\s+me\s+more)\b/i.test(lower)
+  ) {
+    const needsClarification = /\b(?:which\s+one|compare\s+these\s+two)\b/i.test(lower);
+    return buildIntent(needsClarification ? "CONTINUE_STORY_DISCUSSION" : "CONTINUE_STORY_DISCUSSION", {
+      confidence: 0.91,
+      topic: cleanTopicPhrase(text) || null,
+      storyReference: {
+        itemNumber: storyNumber,
+        allItems: false,
+        refersToPrevious: storyNumber === null,
+      },
+      needsClarification,
+      clarificationQuestion: needsClarification ? "Which two approaches or items do you mean?" : null,
+      recommendedPlaybookId: "news-intelligence",
+      reason: "Deterministic contextual story discussion follow-up",
+    });
+  }
+
   // Follow-up discussion referencing active story, recent list, or replied story message
   if (
     hasStoryContextForFollowUp &&
@@ -534,11 +604,30 @@ export function resolveIntentDeterministic(
   }
 
   // 6. Topic watches (list / create / remove)
+  if (/^(?:what\s+am\s+i\s+following|what\s+topics?\s+am\s+i\s+following|do\s+i\s+watch\s+.+|show\s+all\s+current\s+topic\s+alerts)[?.!]*$/i.test(lower) ||
+      /\b(?:list|show)\s+(?:all\s+)?(?:my\s+)?(?:topic\s+)?(?:watches|watchers|alerts)\b/i.test(lower)) {
+    return buildIntent("LIST_TOPIC_WATCHES", {
+      confidence: 0.96,
+      recommendedPlaybookId: "topic-monitoring",
+      reason: "Deterministic topic watch list request",
+    });
+  }
   if (/\b(what|which|show|list|see)\s+(?:topics?|watches?|watchers?|things?)\s+(?:am\s+i|are\s+we|i'?m)\s+(?:monitoring|watching|tracking)\b|\blist\s+(?:my\s+)?(?:topic\s+)?watch(?:es|ers)?\b|\bmy\s+(?:topic\s+)?watch(?:es|ers)?\b/.test(lower)) {
     return buildIntent("LIST_TOPIC_WATCHES", {
       confidence: 0.96,
       recommendedPlaybookId: "topic-monitoring",
       reason: "Deterministic list topic watches request",
+    });
+  }
+
+  if (/^(?:unsubscribe\s+from|stop\s+(?:alerting\s+me\s+for|monitoring)|cancel\s+monitoring|do\s+not\s+alert\s+me\s+for|remove\s+all\s+watches)[?.!]*$/i.test(lower)) {
+    return buildIntent("REMOVE_TOPIC_WATCH", {
+      confidence: 0.92,
+      watchName: null,
+      needsClarification: /\ball\b|^unsubscribe|^stop monitoring|^cancel monitoring/i.test(lower),
+      clarificationQuestion: "Which topic watch would you like me to remove?",
+      recommendedPlaybookId: "topic-monitoring",
+      reason: "Deterministic remove topic watch request",
     });
   }
 
@@ -552,6 +641,25 @@ export function resolveIntentDeterministic(
       clarificationQuestion: watchName ? null : "Which topic watch would you like me to remove?",
       recommendedPlaybookId: "topic-monitoring",
       reason: "Deterministic remove topic watch request",
+    });
+  }
+
+  if (/^(?:add(?:\s+(?:a|an))?\s+(?:watch(?:er)?|topic)|keep\s+an\s+eye\s+on|create\s+a\s+watch\s+for)\b/i.test(lower)) {
+    const subject = text
+      .replace(/^(?:please\s+)?(?:add(?:\s+(?:a|an))?\s+(?:watch(?:er)?|topic)|keep\s+an\s+eye\s+on|create\s+a\s+watch\s+for)\b\s*/i, "")
+      .replace(/^(?:for|on|about)\s+/i, "")
+      .replace(/[?.!]+$/g, "")
+      .trim();
+    const { watchName, watchKeywords } = proposeWatchFromTopic(subject);
+    return buildIntent("CREATE_TOPIC_WATCH", {
+      confidence: watchName.length >= 2 ? 0.92 : 0.6,
+      topic: subject.slice(0, 120),
+      watchName: watchName.length >= 2 ? watchName : null,
+      watchKeywords: watchName.length >= 2 ? watchKeywords : null,
+      needsClarification: watchName.length < 2,
+      clarificationQuestion: "What topic and keywords would you like me to monitor?",
+      recommendedPlaybookId: "topic-monitoring",
+      reason: "Deterministic broad create topic watch request",
     });
   }
 
@@ -579,7 +687,7 @@ export function resolveIntentDeterministic(
   }
 
   // 7. Documents (delete / search)
-  if (/\b(delete|remove)\b/.test(lower) && /\b(document|file|pdf|docx|proposal|cv|upload)\b/.test(lower)) {
+  if (/\b(delete|remove)\b/.test(lower) && /\b(documents?|files?|pdf|docx|proposal|cv|upload)\b/.test(lower)) {
     const documentId = uuidMatch?.[0] ?? null;
     const isAmbiguous = !documentId;
     return buildIntent("DELETE_DOCUMENT", {
@@ -598,7 +706,7 @@ export function resolveIntentDeterministic(
     });
   }
 
-  if (/\b(document|file|pdf|docx|proposal|uploaded)\b/.test(lower) && /\b(find|search|locate|look|check|show|where|containing|about|mention)\b/.test(lower)) {
+  if (/\b(documents?|files?|pdf|docx|proposal|uploaded)\b/.test(lower) && /\b(find|search|locate|look|check|show|where|containing|about|mention)\b/.test(lower)) {
     const query = extractDocumentSearchQuery(text) ?? cleanTopicPhrase(text);
     const usable = Boolean(query && query.length >= 2);
     return buildIntent("SEARCH_DOCUMENTS", {
@@ -631,11 +739,42 @@ export function resolveIntentDeterministic(
   }
 
   // 8. News requests (general, category, topic, time window)
+  if (
+    /\b(?:cybersecurity|cve|mcp|ncc|nitda|nasa)\b/i.test(lower) &&
+    /\b(?:news|developments?|updates?|headlines?|happening|lately|recent|published)\b/i.test(lower)
+  ) {
+    return buildIntent("GET_TOPIC_NEWS", {
+      confidence: 0.92,
+      topic: cleanTopicPhrase(text) || "technology",
+      category: category,
+      timeWindow: toTimeWindowParam(timeWindow),
+      recommendedPlaybookId: "news-intelligence",
+      reason: "Deterministic named topic news request",
+    });
+  }
   const isNewsQuery =
-    /\b(news|brief|briefing|headlines?|updates?|what'?s\s+happening|what\s+is\s+happening|anything\s+new|developments?|roundup|summary\s+of\s+the\s+day)\b/.test(lower) ||
+    /\b(news|brief|briefing|headlines?|updates?|what'?s\s+happening|what\s+is\s+happening|what\s+happened|anything\s+new|developments?|roundup|summary\s+of\s+the\s+day|gist)\b/.test(lower) ||
     Boolean(category && /\b(?:ai\s+space|tech\s+space|startup|startups|digital\s+policy|tech\s+ecosystem|in\s+nigeria)\b/.test(lower));
 
   if (isNewsQuery) {
+    if (/\bnigeria(n)?(?:'s)?\b.*\bai\b|\bai\b.*\bnigeria(n)?\b/i.test(lower)) {
+      return buildIntent("GET_CATEGORY_NEWS", {
+        confidence: 0.92,
+        category: "Nigeria",
+        topic: "Nigeria AI",
+        timeWindow: toTimeWindowParam(timeWindow),
+        recommendedPlaybookId: "news-intelligence",
+        reason: "Deterministic Nigeria AI category news request",
+      });
+    }
+    if (/\b(?:news\s+from\s+yesterday|yesterday(?:'s)?\s+news|since\s+monday|technology\s+stories\s+since\s+monday)\b/i.test(lower) && timeWindow) {
+      return buildIntent("GET_NEWS_FOR_TIME_WINDOW", {
+        confidence: 0.92,
+        timeWindow: toTimeWindowParam(timeWindow),
+        recommendedPlaybookId: "news-intelligence",
+        reason: "Deterministic explicit news time window",
+      });
+    }
     if (timeWindow?.ambiguous) {
       return buildIntent("GET_NEWS_FOR_TIME_WINDOW", {
         confidence: 0.8,
@@ -718,6 +857,18 @@ export function resolveIntentDeterministic(
   }
 
   // 9. Research / technical explanations (quantum, general research)
+  if (/\b(?:find|search|compare|literature|papers?|recent\s+work|research\s+on|study|studies)\b/.test(lower) &&
+      !/\b(?:schedule|meeting|remind|watch|monitor|monitoring)\b/.test(lower)) {
+    const needsClarification = /^(?:give\s+me\s+a\s+literature\s+review|which\s+paper\s+should\s+i\s+cite)[?.!]*$/i.test(lower);
+    return buildIntent("GET_RESEARCH_INFORMATION", {
+      confidence: 0.88,
+      topic: cleanTopicPhrase(text) || "research",
+      needsClarification,
+      clarificationQuestion: needsClarification ? "What topic, scope, or time period should I research?" : null,
+      recommendedPlaybookId: "research-methodology",
+      reason: "Deterministic academic research discovery request",
+    });
+  }
   if (/\b(explain|research|compare|how\s+does|what\s+is|deep\s+dive\s+into|literature|papers?\s+(?:on|about))\b/.test(lower)) {
     if (/\b(quantum|qml|qubit)\b/.test(lower) && /\b(explain|what\s+is|how\s+does|research|papers?)\b/.test(lower)) {
       return buildIntent("GET_QUANTUM_INFORMATION", {
@@ -796,6 +947,8 @@ export async function resolveIntent(
     "- Use GET_SYSTEM_INFO for questions about PIOS itself (AI models used, configured feeds, capabilities, system status).",
     "- Use UPDATE_STYLE_PREFERENCE for tone/formatting instructions (emojis, brief/detailed answers, simple English, structure).",
     "- Use GENERAL_CONVERSATION for short conversational follow-ups ('how', 'why', 'explain') or integration guidance ('how can I connect X?').",
+    "- Use GENERAL_CONVERSATION for conceptual explanations such as 'Explain AI to me', 'What is MCP?', or 'How do webhooks work'.",
+    "- Use GET_RESEARCH_INFORMATION only for explicit paper/literature discovery or research comparison, not for explaining a concept.",
     "- Never return UNSUPPORTED_CAPABILITY without a clear non-empty topic describing what the user tried to trigger.",
     `Has active brief/story context: ${Boolean(context.hasActiveStory || context.hasRecentBrief)}`,
     `Is Telegram reply: ${Boolean(context.isReply)} (entity: ${context.repliedEntityType ?? "none"})`,

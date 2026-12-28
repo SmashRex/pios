@@ -1,0 +1,8 @@
+{
+  "deterministicIntent": "GENERAL_CONVERSATION",
+  "finalIntent": "GENERAL_CONVERSATION",
+  "source": "llm",
+  "playbook": "general-conversation",
+  "needsClarification": false,
+  "confidence": 0.95
+}

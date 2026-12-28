@@ -1,0 +1,30 @@
+{
+  "datasetVersion": "1.0.0",
+  "datasetCount": 200,
+  "splitCounts": {
+    "development": 52,
+    "validation": 45,
+    "final": 60,
+    "adversarial": 43
+  },
+  "uniqueIds": 200,
+  "expectedIntentClassCount": 25,
+  "duplicateNormalizedMessages": 2,
+  "humanReviewedLabels": "No independent owner/human review record was available in the repository; labels are human-designed implementation examples.",
+  "finalSetUsedDuringImplementation": "The final/adversarial splits were not protected with a separate immutable copy; implementation changes were evaluated against the complete unchanged v1 dataset.",
+  "knownLabelAmbiguities": [
+    "GEN-013 'Tell me in very simple English' is labeled GENERAL_CONVERSATION but also clearly requests a style preference.",
+    "INT-001 and INT-002 integration how-to questions are labeled unsupported in some examples, while the repository guidance treats integration how-to questions as general conversation."
+  ],
+  "metricSanityCheck": {
+    "knownExampleRows": 5,
+    "accuracy": 0.8,
+    "macroF1": 0.8222222222222223,
+    "weightedF1": 0.8133333333333332,
+    "perClass": {
+      "A": { "precision": 1, "recall": 0.6666666666666666, "f1": 0.8, "support": 3 },
+      "B": { "precision": 0.5, "recall": 1, "f1": 0.6666666666666666, "support": 1 },
+      "C": { "precision": 1, "recall": 1, "f1": 1, "support": 1 }
+    }
+  }
+}

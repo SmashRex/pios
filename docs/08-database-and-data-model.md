@@ -25,8 +25,14 @@ PostgreSQL is accessed through a `pg` pool (`src/db/client.ts`: max 5 connection
 | `conversation_context` | `chat_id` PK, `last_brief_id`, `last_brief_message_id`, `last_story_*`, `last_document_*`, `last_intent`, `last_playbook_id`, `last_execution_id`, `last_topic`, `last_category`, `last_user_message`, `last_assistant_message`, `style_preferences` (JSONB), `updated_at` | Durable per-chat conversational memory and persistent style preferences (`0009` + `0011`). |
 | `telegram_message_contexts` | `id`, `(chat_id, message_id)` unique, `reply_to_message_id`, `context_type`, `query`, `brief_id`, `items` (JSONB), `created_at` | Message-specific outbound snapshot so direct replies to any earlier list/story resolve accurately (`0010`). |
 | `playbook_executions` | `id`, `chat_id`, `intent`, `playbook_id`, `playbook_version`, `status`, `delivery_status`, `input_summary`, `capabilities_invoked` (JSONB), `quality_checks` (JSONB), `error`, `started_at`, `finished_at` | Audit record for every orchestrated request, recording programmatic quality checks and Telegram delivery outcomes (`pending` -> `delivered`/`failed`/`unknown`). |
+| `email_preferences` | Owner-keyed enabled/category schedules and timezone | Controls daily/weekly/breaking/watcher/urgent email categories. |
+| `email_deliveries` | Recipient, category, provider idempotency key, status, attempts, provider message id | Resend delivery ledger for duplicate prevention and retries. |
+| `reminders` | Chat, title, notes, due/next notification time, timezone, recurrence, status, urgency, delivery attempts | Persistent reminder state and delivery outcome. |
+| `retention_policies` | Policy key, target table, retention days, enabled/dry-run flags, run metadata | Conservative audit/pruning policy configuration. |
 
-## Migration history (`drizzle/0000`–`0011`)
+Live owner acceptance on 2026-12-27 observed a `telegram_messages` insert failure before conversation routing, alongside PostgreSQL DNS failures and pool timeouts. Later owner turns completed and a watcher persisted, but another independent DB query failed. This points to intermittent network/DNS availability, not a proven schema defect; sustained reliability remains unverified. See the [Telegram owner acceptance report](../PIOS_TELEGRAM_OWNER_ACCEPTANCE_REPORT.md).
+
+## Migration history (`drizzle/0000`–`0014`)
 
 - `0000`–`0006`: `users`, `telegram_messages`, `telegram_message_entity_links`, `gemini_model_daily_usage`, `news_sources`, `news_items`, `briefs`, `brief_items` (plus nullable `why`, `category`, `line`).
 - `0007`: `scheduler_jobs`, `scheduler_job_runs`, `scheduled_deliveries`, `topic_watchers`, `topic_watcher_matches`, `documents`.
@@ -34,8 +40,11 @@ PostgreSQL is accessed through a `pg` pool (`src/db/client.ts`: max 5 connection
 - `0009`: Adds `conversation_context` and `playbook_executions`.
 - `0010`: Adds `telegram_message_contexts`.
 - `0011`: Adds `conversation_context.style_preferences` JSONB column (additive; applied cleanly to development Neon DB).
+- `0012`: Adds email preferences and email delivery ledger.
+- `0013`: Adds reminders, reminder context fields, and default retention policies.
+- `0014`: Extends source/item records with acquisition method, geographic/subject metadata, review status, retrieval status, and evidence status.
 
 ## Operational hygiene note
 
-- No automated retention/cleanup job runs yet (**Layer 11** remains planned).
+- Retention cleanup exists but uses conservative defaults: scheduling/telemetry and email/news/delivery policies are dry-run or bounded as implemented. Documents and watcher-linked data are protected.
 - Legacy schema artifacts on the dev DB (such as an empty plural `conversation_contexts` table from prior exploration, dead `NITDA` source, and historical synthetic `chat_id = 4242` `playbook_executions` rows) are cleaned only via explicit owner-approved SQL.
