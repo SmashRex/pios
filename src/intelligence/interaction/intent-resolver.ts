@@ -135,6 +135,46 @@ export function extractStoryNumber(text: string): number | null {
   return found.size === 1 ? [...found][0]! : null;
 }
 
+export function extractReminderPosition(text: string): number | null {
+  const match =
+    /\b(?:reminder|alert)\s*(?:number|no\.?|#)?\s*(?:is\s*)?(\d{1,2})\b/i.exec(text) ??
+    /\b(?:cancel|complete|mark\s+done|update|reschedule)\s+(?:the\s+)?(?:numbered\s+)?reminder\s*(?:number|no\.?|#)?\s*(\d{1,2})\b/i.exec(text);
+  if (!match) return null;
+  const position = Number(match[1]);
+  return Number.isInteger(position) && position >= 1 && position <= 50 ? position : null;
+}
+
+export function extractReminderQuery(text: string): string | null {
+  const match =
+    /\b(?:cancel|complete|remove|delete|update|reschedule)\s+(?:the\s+)?reminder\s+(?:to|for|about|called|named)\s+(.+)$/i.exec(text) ??
+    /\b(?:cancel|complete|remove|delete|update|reschedule)\s+(?:the\s+)?(.+?)\s+reminder\b/i.exec(text) ??
+    /\b(?:cancel|complete|remove|delete)\s+(?:the\s+)?(?:reminder\s+)?(?:about|for|to)\s+(.+)$/i.exec(text);
+  if (!match?.[1]) return null;
+  return cleanTopicPhrase(match[1].replace(/[?.!]+$/g, "")) || null;
+}
+
+export function isNegatedOperationalInstruction(text: string): boolean {
+  const lower = text.toLowerCase();
+  if (/^(?:no|don'?t\s+want)\s+(?:more\s+)?news\b/i.test(lower)) return true;
+  const hasDestructiveOrReminderAction =
+    /\b(cancel|delete|remove|stop|clear|remind|reminder|news|watch)\b/.test(lower);
+  if (!hasDestructiveOrReminderAction) return false;
+  if (
+    /\b(?:don'?t|do\s+not|never|no\s+longer|prefer\s+not|rather\s+not|would\s+rather\s+not)\b/.test(lower) ||
+    /\b(?:am|is|are|was|were)\s+(?:not|never)\s+(?:going\s+to|planning\s+to|want(?:ing)?\s+to)\b/.test(lower) ||
+    /\b(?:refrain\s+from|avoid)\s+(?:cancelling|canceling|deleting|removing|clearing|reminding)\b/.test(lower) ||
+    /\b(?:not|except|excluding)\s+(?:reminder|document|watch|the\s+(?:reminder|document|watch)|that|this|it)\b/.test(lower) ||
+    /\b(?:not\s+(?:cancel|delete|remove|stop|clear|remind)|don'?t\s+(?:cancel|delete|remove|stop|clear|remind))\b/.test(lower)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function hasAmbiguousDestructivePronoun(text: string): boolean {
+  return /^(?:delete|cancel|remove|stop)\s+(?:it|that|this)(?:\s+(?:one|reminder|document|watch))?[?.!]*$/i.test(text.trim());
+}
+
 function detectCategories(lower: string): BriefCategory[] {
   const matches: BriefCategory[] = [];
   if (/\b(nigeria|nigerian|nitda|fmcide|ndpc|ncc|lagos|abuja)\b/.test(lower)) matches.push("Nigeria");
@@ -264,6 +304,35 @@ export function resolveIntentDeterministic(
   }
 
   const lower = text.toLowerCase();
+  if (isNegatedOperationalInstruction(text)) {
+    return buildIntent("GENERAL_CONVERSATION", {
+      confidence: 1,
+      recommendedPlaybookId: "general-conversation",
+      reason: "Negated operational instruction; do not execute the negated action",
+    });
+  }
+  if (hasAmbiguousDestructivePronoun(text)) {
+    if (/^\s*cancel\s+(?:it|that|this)/i.test(text)) {
+      return buildIntent("CANCEL_REMINDER", {
+        confidence: 0.6,
+        reminderReference: null,
+        needsClarification: true,
+        clarificationQuestion: "Which exact reminder should I cancel? Say the reminder number or title.",
+        recommendedPlaybookId: "reminder-management",
+        reason: "Ambiguous reminder pronoun requires explicit target",
+      });
+    }
+    return buildIntent(
+      /document|file|pdf|docx|cv|upload/i.test(text) ? "DELETE_DOCUMENT" : "GENERAL_CONVERSATION",
+      {
+        confidence: 0.6,
+        needsClarification: true,
+        clarificationQuestion: "Which exact item should I delete or remove? Please give its exact ID or name.",
+        recommendedPlaybookId: /document|file|pdf|docx|cv|upload/i.test(text) ? "document-intelligence" : "general-conversation",
+        reason: "Ambiguous destructive pronoun requires explicit target",
+      }
+    );
+  }
   const now = context.now ?? new Date();
   const timeZone = context.timeZone ?? (config.OWNER_TIME_ZONE || "Africa/Lagos");
   const timeWindow = resolveTimeWindow(text, now, timeZone);
@@ -430,17 +499,22 @@ export function resolveIntentDeterministic(
   if (
     /\b(?:cancel|delete|remove|stop|clear)\b.*\breminder\b|^(?:cancel|delete|remove)\s+(?:it|that|this\s+reminder)$/i.test(lower)
   ) {
-    const query = cleanTopicPhrase(
-      text.replace(/\b(?:cancel|delete|remove|stop|clear|my|the|reminder|about|for)\b/gi, " ")
-    );
+    const position = extractReminderPosition(text);
+    const query = extractReminderQuery(text);
+    const pronounOnly = /^(?:cancel|delete|remove)\s+(?:it|that|this)(?:\s+reminder)?[?.!]*$/i.test(text);
+    const needsClarification = pronounOnly || (!uuidMatch && position === null && query === null);
     return buildIntent("CANCEL_REMINDER", {
-      confidence: 0.93,
+      confidence: needsClarification ? 0.6 : 0.93,
       reminderReference: {
         reminderId: uuidMatch?.[0] ?? null,
         query: query && query.length >= 2 ? query : null,
-        position: storyNumber,
-        refersToPrevious: !uuidMatch && (!query || /^(?:it|that|this|last)$/i.test(query)),
+        position,
+        refersToPrevious: false,
       },
+      needsClarification,
+      clarificationQuestion: needsClarification
+        ? "Which exact reminder should I cancel? Say the reminder number or title."
+        : null,
       recommendedPlaybookId: "reminder-management",
       reason: "Deterministic cancel/delete reminder request",
     });

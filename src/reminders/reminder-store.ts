@@ -141,7 +141,7 @@ export async function findReminderByReference(
     return exact ? { status: "resolved", reminder: exact } : { status: "not_found" };
   }
 
-  const active = await listReminders(chatId, { statuses: ["pending", "sent", "paused"], limit: 50 });
+  const active = await listReminders(chatId, { statuses: ["pending", "paused"], limit: 50 });
   if (active.length === 0) return { status: "not_found" };
 
   if (options.position && options.position >= 1 && options.position <= active.length) {
@@ -227,11 +227,18 @@ export async function completeReminder(chatId: number, id: string): Promise<Remi
   return rows[0] ?? null;
 }
 
-export async function cancelReminder(chatId: number, id: string): Promise<ReminderRecord | null> {
+export async function cancelReminder(
+  chatId: number,
+  id: string,
+  expected?: { title?: string; status?: ReminderStatus; dueAt?: Date }
+): Promise<ReminderRecord | null> {
   const now = new Date();
   if (!isDatabaseConfigured) {
     const current = inMemoryReminders.get(id);
     if (!current || current.chatId !== chatId) return null;
+    if (expected?.title && current.title !== expected.title) return null;
+    if (expected?.status && current.status !== expected.status) return null;
+    if (expected?.dueAt && current.dueAt.getTime() !== expected.dueAt.getTime()) return null;
     const updated: ReminderRecord = {
       ...current,
       status: "cancelled",
@@ -242,10 +249,14 @@ export async function cancelReminder(chatId: number, id: string): Promise<Remind
     inMemoryReminders.set(id, updated);
     return updated;
   }
+  const conditions = [eq(reminders.chatId, chatId), eq(reminders.id, id)];
+  if (expected?.title) conditions.push(eq(reminders.title, expected.title));
+  if (expected?.status) conditions.push(eq(reminders.status, expected.status));
+  if (expected?.dueAt) conditions.push(eq(reminders.dueAt, expected.dueAt));
   const rows = await db
     .update(reminders)
     .set({ status: "cancelled", nextNotifyAt: null, cancelledAt: now, updatedAt: now })
-    .where(and(eq(reminders.chatId, chatId), eq(reminders.id, id)))
+    .where(and(...conditions))
     .returning();
   return rows[0] ?? null;
 }

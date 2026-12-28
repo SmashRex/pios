@@ -38,11 +38,16 @@ export async function handleTextMessage(
 
   await ctx.replyWithChatAction?.("typing")?.catch(() => {});
 
+  const slashConfirmMatch = /^\/confirm(?:@[a-zA-Z0-9_]{1,64})?\s+([0-9a-f-]{36})$/i.exec(message.text.trim());
+  const conversationText = slashConfirmMatch
+    ? `CONFIRM ${slashConfirmMatch[1]}`
+    : message.text;
+
   const result = await deps.handleConversationMessage({
     chatId: ctx.chat.id,
     messageId: message.message_id,
     updateId: ctx.update?.update_id ?? null,
-    text: message.text,
+    text: conversationText,
     repliedToMessageId: repliedToId,
     repliedEntity: found?.entity ?? null,
     repliedMessageContext: found?.messageContext ?? null,

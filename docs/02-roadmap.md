@@ -2,6 +2,21 @@
 
 Original phase groupings (MVP L1–12, V1 L13–19, V2 L20–24, V3 L25) remain intact. **PLANNED** scope is not current implementation; planned domain playbooks fail closed with explicit capability disclosures.
 
+## Remediation roadmap status — 2026-12-28
+
+| Phase | Focus | Status |
+|---|---|---|
+| 0 | Baseline inspection | Completed |
+| 1 | Prevent unintended actions | Implemented, awaiting independent verification |
+| 2 | Repair AI contract | Not started |
+| 3 | Repair context and conversation state | Not started |
+| 4 | Repair reminders | Not started |
+| 5 | Enforce playbook architecture | Not started |
+| 6 | Independent verification and CI | Preliminary CI preparation completed |
+| 7 | Security and operational reliability | Not started |
+
+The Phase 6 CI and lockfile preparation is independent of the destructive-action implementation scope of Phase 1.
+
 ## MVP — Layers 1–12
 
 | # | Layer | Objective and expected functionality | Dependencies / data / integrations | Acceptance criteria | Current status |

@@ -2,6 +2,20 @@
 
 This document distinguishes existing controls from proposed controls. It does not claim a penetration test or production review.
 
+## Destructive-action confirmation
+
+As of 2026-12-28, the implemented safety boundary requires confirmation before document deletion, reminder cancellation, and topic-watch removal.
+
+- Confirmations are bound to the owner chat.
+- Confirmations are bound to the exact action and exact target ID.
+- Confirmations expire after five minutes.
+- Confirmations are single-use.
+- A confirmation cannot authorize a different action or target.
+- Negated instructions and ambiguous destructive pronouns do not execute automatically.
+- Active reminder numbering excludes sent reminders and does not derive positions from title digits.
+
+**Remaining limitation:** confirmation state is process-local and is lost after restart. Telegram `/confirm` direct execution is not yet under the complete playbook loading/execution-audit gate. This state must not be described as durable or fully live-verified.
+
 ## Current access and secrets
 
 - **VERIFIED IN CODE:** bot middleware compares incoming chat ID with `TELEGRAM_OWNER_CHAT_ID1`; other chats are ignored.

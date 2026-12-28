@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Node.js 20.6+ (uses `process.loadEnvFile()`)
+- Node.js `24.x` (aligned by `.nvmrc`, `package.json` engines, and GitHub Actions)
 - Dependencies via `npm ci`
 - PostgreSQL database (configured via `DATABASE_URL`)
 - Telegram Bot Token, `TELEGRAM_OWNER_CHAT_ID1`, and `TELEGRAM_WEBHOOK_SECRET`

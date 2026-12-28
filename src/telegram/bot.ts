@@ -17,12 +17,15 @@ import { MAX_DOCUMENT_BYTES } from "../documents/extract-document.js";
 import {
   deleteStoredDocument,
   excerptAroundMatch,
+  getStoredDocumentById,
   saveDocument,
   searchStoredDocuments,
 } from "../documents/store-document.js";
 import {
   createTopicWatcher,
   deleteTopicWatcher,
+  deleteTopicWatcherById,
+  getTopicWatcherById,
   listTopicWatchers,
 } from "../news/topic-watchers.js";
 import { formatReminderLocalTime, parseReminderRequest } from "../reminders/reminder-parser.js";
@@ -33,6 +36,9 @@ import {
   findReminderByReference,
   listReminders,
 } from "../reminders/reminder-store.js";
+import {
+  createDestructiveConfirmation,
+} from "../safety/destructive-confirmations.js";
 
 type StoredReply = { chat: { id: number }; message_id: number };
 type ReplyAndStore = (
@@ -53,9 +59,12 @@ export type BotDependencies = {
   saveDocument: typeof saveDocument;
   searchStoredDocuments: typeof searchStoredDocuments;
   deleteStoredDocument: typeof deleteStoredDocument;
+  getStoredDocumentById: typeof getStoredDocumentById;
   createTopicWatcher: typeof createTopicWatcher;
   listTopicWatchers: typeof listTopicWatchers;
   deleteTopicWatcher: typeof deleteTopicWatcher;
+  deleteTopicWatcherById: typeof deleteTopicWatcherById;
+  getTopicWatcherById: typeof getTopicWatcherById;
   downloadDocument: typeof downloadTelegramFile;
 };
 
@@ -84,9 +93,12 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
     saveDocument,
     searchStoredDocuments,
     deleteStoredDocument,
+    getStoredDocumentById,
     createTopicWatcher,
     listTopicWatchers,
     deleteTopicWatcher,
+    deleteTopicWatcherById,
+    getTopicWatcherById,
     downloadDocument: downloadTelegramFile,
     ...overrides,
   };
@@ -148,6 +160,14 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
     const text = ctx.message.text;
     const command = parseTelegramCommand(text);
     if (!command) return deps.handleTextMessage(ctx);
+
+    if (command.name === "confirm") {
+      const token = command.args.trim();
+      if (!/^[0-9a-f-]{36}$/i.test(token)) {
+        return deps.replyAndStore(ctx, "That confirmation token is malformed.");
+      }
+      return deps.handleTextMessage(ctx);
+    }
 
     if (command.name === "start") {
       return deps.replyAndStore(
@@ -245,8 +265,22 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
       }
       if (action === "remove" && rest.length > 0) {
         try {
-          const removed = await deps.deleteTopicWatcher(rest.join(" "));
-          return deps.replyAndStore(ctx, removed ? "Topic watch removed." : "I couldn't find that topic watch.");
+          const name = rest.join(" ").trim();
+          const watchers = await deps.listTopicWatchers();
+          const matches = watchers.filter(
+            (item) => item.name.toLowerCase() === name.toLowerCase()
+          );
+          if (matches.length === 0) return deps.replyAndStore(ctx, "I couldn't find that topic watch. No action was taken.");
+          if (matches.length > 1) return deps.replyAndStore(ctx, "Multiple topic watches match that name. Please use the exact watch ID.");
+          const watcher = matches[0]!;
+          const confirmation = await createDestructiveConfirmation({
+            chatId: ctx.chat.id,
+            action: "remove_topic_watch",
+            targetId: watcher.id,
+            targetLabel: watcher.name,
+            targetSnapshot: { id: watcher.id, name: watcher.name },
+          });
+          return deps.replyAndStore(ctx, `Confirm removal of topic watch "${watcher.name}" with /confirm ${confirmation.token}`);
         } catch {
           return deps.replyAndStore(ctx, "I couldn't remove that topic watch right now.");
         }
@@ -303,8 +337,21 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
         return deps.replyAndStore(ctx, "Use /docdelete followed by the document ID.");
       }
       try {
-        const deleted = await deps.deleteStoredDocument(id);
-        return deps.replyAndStore(ctx, deleted ? "Stored document deleted." : "I couldn't find that document.");
+        const document = await deps.getStoredDocumentById(id);
+        if (!document) return deps.replyAndStore(ctx, "I couldn't find that document. No action was taken.");
+        const confirmation = await createDestructiveConfirmation({
+          chatId: ctx.chat.id,
+          action: "delete_document",
+          targetId: id,
+          targetLabel: id,
+          targetSnapshot: {
+            id,
+            filename: document.filename,
+            sha256: document.sha256,
+            sizeBytes: document.sizeBytes,
+          },
+        });
+        return deps.replyAndStore(ctx, `Confirm deletion of document ${id} with /confirm ${confirmation.token}`);
       } catch {
         return deps.replyAndStore(ctx, "I couldn't delete that document right now.");
       }
@@ -325,10 +372,13 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
       }
       const doneMatch = /^(?:done|complete)\s+(.+)$/i.exec(args);
       if (doneMatch) {
-        const num = Number.parseInt(doneMatch[1]!, 10);
+        const referenceText = doneMatch[1]!.trim();
+        const positionMatch =
+          /^(?:reminder\s*)?(?:number\s*)?(?:#\s*)?(\d{1,2})$/i.exec(referenceText);
+        const num = positionMatch ? Number(positionMatch[1]) : null;
         const found = await findReminderByReference(ctx.chat.id, {
-          position: Number.isInteger(num) ? num : null,
-          query: Number.isInteger(num) ? null : doneMatch[1]!.trim(),
+          position: num,
+          query: num === null ? referenceText : null,
         });
         if (found.status !== "resolved") {
           return deps.replyAndStore(ctx, "I couldn't uniquely identify that reminder. Run `/remind list` to check numbers.");
@@ -338,16 +388,30 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
       }
       const cancelMatch = /^(?:cancel|remove|delete)\s+(.+)$/i.exec(args);
       if (cancelMatch) {
-        const num = Number.parseInt(cancelMatch[1]!, 10);
+        const referenceText = cancelMatch[1]!.trim();
+        const positionMatch =
+          /^(?:reminder\s*)?(?:number\s*)?(?:#\s*)?(\d{1,2})$/i.exec(referenceText);
+        const num = positionMatch ? Number(positionMatch[1]) : null;
         const found = await findReminderByReference(ctx.chat.id, {
-          position: Number.isInteger(num) ? num : null,
-          query: Number.isInteger(num) ? null : cancelMatch[1]!.trim(),
+          position: num,
+          query: num === null ? referenceText : null,
         });
         if (found.status !== "resolved") {
           return deps.replyAndStore(ctx, "I couldn't uniquely identify that reminder. Run `/remind list` to check numbers.");
         }
-        const cancelled = await cancelReminder(ctx.chat.id, found.reminder.id);
-        return deps.replyAndStore(ctx, cancelled ? `Reminder "${cancelled.title}" cancelled.` : "Could not cancel reminder.");
+        const confirmation = await createDestructiveConfirmation({
+          chatId: ctx.chat.id,
+          action: "cancel_reminder",
+          targetId: found.reminder.id,
+          targetLabel: found.reminder.title,
+          targetSnapshot: {
+            id: found.reminder.id,
+            title: found.reminder.title,
+            status: found.reminder.status,
+            dueAt: found.reminder.dueAt.toISOString(),
+          },
+        });
+        return deps.replyAndStore(ctx, `Confirm cancellation of reminder "${found.reminder.title}" with /confirm ${confirmation.token}`);
       }
       const parsed = parseReminderRequest(args, { defaultTimeZone: config.OWNER_TIME_ZONE });
       if (parsed.ambiguous || !parsed.dueAt || !parsed.title) {

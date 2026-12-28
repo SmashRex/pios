@@ -7,6 +7,8 @@
 ├── README.md                         # Project entry point and docs navigation
 ├── HANDOVER.md                       # Current engineering handover
 ├── CHANGELOG.md                      # Milestone & migration summary
+├── PIOS_REMEDIATION_ISSUE_TRACKER.md # Original seven-phase issue status
+├── AGENTS.md                         # Permanent AI engineering-session instructions
 ├── .env.example                      # Configuration template (no secrets)
 ├── package.json / package-lock.json  # Dependencies & npm scripts
 ├── tsconfig.json                     # App TypeScript compiler config

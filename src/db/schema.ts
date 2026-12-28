@@ -374,6 +374,25 @@ export const playbookExecutions = pgTable(
   ]
 );
 
+export const destructiveConfirmations = pgTable(
+  "destructive_confirmations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: bigint("chat_id", { mode: "number" }).notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    action: text("action").notNull(),
+    targetId: text("target_id").notNull(),
+    targetLabel: text("target_label").notNull(),
+    targetSnapshot: jsonb("target_snapshot").$type<Record<string, unknown>>().notNull().default({}),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("destructive_confirmations_chat_expiry_idx").on(t.chatId, t.expiresAt),
+  ]
+);
+
 export type EmailCategory =
   | "test"
   | "daily_brief"

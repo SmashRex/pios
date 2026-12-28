@@ -1,5 +1,130 @@
 # PIOS Engineering Handover
 
+## Current engineering handover — 2026-12-28
+
+### Repository state
+- **Branch:** `main`
+- **HEAD before documentation:** `0ba3626 feat: Add AI-first language understanding evaluation scripts and update related configurations`
+- **Working tree:** Source, test, lockfile, and documentation changes are uncommitted.
+- **Phase 1 status:** Implementation has been completed locally, but independent verification remains outstanding. It must not be treated as verified or production-ready.
+- **Phase 6 status:** Preliminary CI and lockfile preparation is complete; independent verification and final CI acceptance remain outstanding.
+- **Next roadmap item:** Do not begin phase 2 until explicitly approved.
+
+### Latest implementation work
+- Repaired the stale lockfile and added Node 24 project/CI alignment.
+- Added explicit confirmation for document deletion, reminder cancellation, and topic-watch removal.
+- Added negation and ambiguous-pronoun blocking.
+- Added active-reminder collection filtering and explicit reminder-position extraction.
+- Added fail-closed loading, capability, approval, and execution-persistence checks for destructive natural-language orchestration.
+- Added independent mocked adversarial safety tests.
+
+### Files changed in the latest implementation session
+- `src/safety/destructive-confirmations.ts`
+- `src/intelligence/interaction/conversation-service.ts`
+- `src/intelligence/interaction/intent-resolver.ts`
+- `src/ai/language-understanding.ts`
+- `src/reminders/reminder-store.ts`
+- `src/documents/store-document.ts`
+- `src/telegram/bot.ts`
+- `src/intelligence/playbooks/registry.ts`
+- `scripts/test-adversarial-destructive-safety.ts`
+- `scripts/test-layer11-reminders-retention.ts`
+- `scripts/test-telegram-command-routing.ts`
+- `package.json`
+- `package-lock.json`
+- `.nvmrc`
+
+### Tests run
+- `npm ci` passed after lockfile repair.
+- `npm run lint` passed.
+- `npm run test:safety` passed 12 Batch A adversarial checks.
+- `npm run test:reminders` passed 6 checks.
+- `npm run test:intelligence` passed 59 checks.
+- `npm test` passed the complete offline suite.
+- `npm run test:blackbox` passed 6 suites.
+- `npm run build` passed.
+- Existing owner-facing, Gemini, production PostgreSQL, and live Telegram tests were not run.
+
+### Known bugs and unresolved risks
+- Confirmations use PostgreSQL-backed storage when database persistence is configured, but migration and atomic-consumption integration remain unverified.
+- Offline/mock confirmation state remains process-local and is lost on restart.
+- `/confirm` routing now enters the conversation orchestrator, but live Telegram and isolated execution verification remain outstanding.
+- A confirmation request can be superseded by restart or database migration state until integration is proven.
+- The natural-language confirmation implementation has not been live-Telegram verified.
+- Live database capability validation and document/watch existence checks are only partially verified by mocks.
+- Phase 2 was not started.
+
+### Issue tracker
+Use [PIOS_REMEDIATION_ISSUE_TRACKER.md](PIOS_REMEDIATION_ISSUE_TRACKER.md) for the consolidated seven-phase status.
+
+### Exact next task
+Do not begin implementation. The next explicitly approved task is independent Phase 1 verification: isolated PostgreSQL confirmation lifecycle, restart/multi-instance consumption, stale-target injection, and Telegram/command routing with real shared orchestrator dependencies.
+
+## Phase 1 remediation implementation — 2026-12-28
+
+- Added shared negation/mixed-scope destructive protection across deterministic and AI conversion paths.
+- Routed Telegram `/confirm` through the conversation orchestrator.
+- Added target snapshot revalidation for documents, reminders, and topic watches.
+- Added PostgreSQL confirmation schema/migration support and atomic consumption.
+- Replaced arbitrary `parseInt` reminder-command target parsing with exact-position or title/query parsing.
+- Verified `npm run lint`, `npm run test:safety`, `npm run test:reminders`, `npm run test:intelligence`, `npm test`, `npm run test:blackbox`, and `npm run build`.
+- Independent PostgreSQL migration, restart, multi-instance, live Telegram, and live provider verification remain outstanding.
+- Phase 1 remains **Implemented, awaiting independent verification**.
+
+## Documentation correction — 2026-12-28
+
+- Restored the exact seven-phase remediation table in [docs/02-roadmap.md](docs/02-roadmap.md).
+- Phase 1 remains **Implemented, awaiting independent verification**.
+- Phase 6 is recorded as **Preliminary CI preparation completed** for CI/lockfile work.
+- Corrected [CHANGELOG.md](CHANGELOG.md), [HANDOVER.md](HANDOVER.md), [PIOS_REMEDIATION_ISSUE_TRACKER.md](PIOS_REMEDIATION_ISSUE_TRACKER.md), and [docs/23-development-status.md](docs/23-development-status.md) to separate implementation status from verification status.
+- No application source, test, dependency, configuration, or Git-history files were changed by this documentation correction.
+- Exact continuation point: perform only the next explicitly approved Phase 2 or confirmation-state design work; do not begin independent Phase 1 testing in this session.
+
+## Phase 1 Batch A — 2026-12-28
+
+- Added deterministic/AI destructive arbitration.
+- Added malformed and oversized AI parameter fallbacks.
+- Low-confidence destructive AI interpretations now require clarification.
+- Negated, ambiguous, action-conflicting, and target-conflicting destructive decisions cannot create confirmations or invoke capabilities.
+- Added mock side-effect tests for AI/deterministic disagreements, malformed parameters, unknown intents, low confidence, matching positive destructive requests, and valid non-destructive AI behaviour.
+- Tests passed: `npm run test:safety` (12 checks), `npm run test:intelligence`, `npm run typecheck`, `npm run lint`, `npm test`, `npm run test:blackbox` (6 suites), and `npm run build`.
+- `npm run test:db` exited 1 at the repository guard because the disposable-test guard flags were not configured; no database connection or migration was attempted.
+- Live Gemini, live Telegram, isolated PostgreSQL, restart, and multi-process verification remain outstanding.
+- Phase 1 remains **Implemented, awaiting independent verification**.
+- The next batch is not started; continue only with explicit approval.
+
+## Phase 1 Batch B — 2026-12-28
+
+- Topic-watch removal now uses exact watch IDs and rejects missing or duplicate names.
+- Reminder cancellation revalidates exact ID, title, status, and due time before mutation.
+- Document deletion revalidates exact ID, filename, SHA-256, and size before mutation.
+- Confirmation lookup and target/playbook prerequisite checks now precede atomic confirmation consumption.
+- Telegram `/confirm` remains routed through the shared conversation orchestrator.
+- Tests passed: `npm run test:safety` (16 checks), `npm run test:reminders`, `npm run test:intelligence`, `npm run lint`, `npm test`, `npm run test:blackbox`, and `npm run build`.
+- `npm run test:db` exited 1 at the repository guard and did not connect or migrate.
+- Phase 1 remains **Implemented, awaiting independent verification**.
+- The next permitted work is Batch C or another explicitly approved Phase 1 verification batch; do not start without approval.
+
+## Phase 1 Batch C — 2026-12-28
+
+- Applied and verified additive migration `0016_destructive_confirmations.sql` in the original authorized development `neondb` database.
+- Verified table columns, primary/unique/chat-expiry indexes, and zero remaining synthetic confirmation fixtures.
+- `npm run test:confirmations:db`: 8 PostgreSQL checks passed.
+- Two independent PostgreSQL clients concurrently consumed the same confirmation; exactly one succeeded.
+- Synthetic document, reminder, and topic-watch fixtures were executed through the orchestrator and cleaned exactly.
+- `npm run test:db`: scheduler/document suites passed against the original authorized database.
+- Live application restart, separate workers, live Telegram, Gemini, and provider-failure behavior remain unverified.
+- No commit was created because the working tree contains mixed earlier batches and Batch C changes overlap previously modified files.
+- Phase 1 remains **Implemented, awaiting independent verification**.
+
+## General test-suite database-client repair — 2026-12-28
+
+- Root cause: unit scripts set persistence-disabled test mode, while modules statically import `src/db/client.ts`.
+- [src/db/client.ts](/C:/Users/chosen%20Joseph/Downloads/SMASH/personal-intelligence-os/src/db/client.ts) now retains fail-fast production behavior and uses an explicit test-only fail-on-use guard for persistence-disabled unit tests.
+- It does not provide mock persistence, and no unit test or production path silently falls back to an empty database.
+- `npm test` passed the complete general suite.
+- `npm run test:safety`, `npm run test:intelligence`, `npm run lint`, `npm run test:blackbox`, and `npm run build` passed after the repair.
+
 ## Latest architecture update — 2026-12-28
 
 - Incoming natural-language text is sent through an AI-first structured interpretation stage before the orchestrator. Gemini availability is checked, the structured Zod contract is validated, and the deterministic resolver remains a fallback and backend validation aid.
@@ -35,7 +160,7 @@
 
 ## Verified test & safety posture
 
-- **Strict DB isolation for automated tests:** `npm test`, `npm run test:intelligence`, and `npm run test:blackbox` unconditionally disable live DB persistence (`PIOS_DISABLE_DB_PERSISTENCE=true`) and external AI/Telegram keys before loading modules. DB-mutating scripts (`test:db`, `test-message-context-db.ts`) fail closed via `scripts/test-db-guard.ts` unless `PIOS_ALLOW_DB_TESTS=true` AND an explicit disposable `PIOS_TEST_DATABASE_URL` (non-`neondb`) are supplied.
+- **Strict DB isolation for automated tests:** Offline commands disable live DB persistence and external keys. DB-mutating scripts require explicit guard variables and positive target identification. The original application database may be used only under the explicit authorized development/test scope described for Batch C; no new database or migration may be assumed safe.
 - **Feed coverage note:** `NITDA` (`https://nitda.gov.ng/feed/`) fails upstream (`unexpected response content type` because NITDA migrated to Next.js HTML `/media/news`). Verified live replacements `FMCIDE Nigeria` (`https://fmcide.gov.ng/feed/`, Tier 1 official) and `TechCabal` (`https://techcabal.com/feed/`, Tier 2 press) were added additively to `news_sources` (`onConflictDoNothing`). Disabling `NITDA` and removing legacy synthetic `chat_id = 4242` rows or the unused `conversation_contexts` table remain gated behind explicit owner SQL approval.
 
 ## First files to read

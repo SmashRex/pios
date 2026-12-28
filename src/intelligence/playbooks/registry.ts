@@ -52,7 +52,7 @@ export const PLAYBOOK_REGISTRY: readonly PlaybookRegistryEntry[] = [
     requiredCapabilities: ["topic_watcher_store", "keyword_matching"],
     toolboxAssetIds: ["news-source-evaluation", "quality-gate-checklist"],
     qualityCheckIds: ["watch_persistence_verified", "literal_matching_boundary"],
-    requiresOwnerApprovalFor: ["delete_watch_if_ambiguous"],
+    requiresOwnerApprovalFor: ["delete_watch_if_ambiguous", "remove_topic_watch"],
   },
   {
     id: "document-intelligence",
@@ -97,7 +97,7 @@ export const PLAYBOOK_REGISTRY: readonly PlaybookRegistryEntry[] = [
     requiredCapabilities: ["reminder_store", "scheduler_delivery", "telegram_reply"],
     toolboxAssetIds: ["quality-gate-checklist"],
     qualityCheckIds: ["reminder_persistence_verified", "reminder_schedule_verified"],
-    requiresOwnerApprovalFor: [],
+    requiresOwnerApprovalFor: ["cancel_reminder"],
   },
   {
     id: "career-intelligence",

@@ -1,0 +1,23 @@
+{
+  "name": "senior-backend-engineering",
+  "edition": "nodejs",
+  "version": "4.0.0",
+  "runtime": {
+    "name": "Node.js",
+    "recommended": "20+"
+  },
+  "python_required": false,
+  "entrypoint": "SKILL.md",
+  "principles": [
+    "no-regression",
+    "no-assumption",
+    "no-false-completion",
+    "no-evidence-no-claim"
+  ],
+  "utility_limits": {
+    "api-load-tester": "Authorized HTTP load/smoke testing only; not a production capacity guarantee.",
+    "api-scaffolder": "OpenAPI-based route stubs; generated code requires review.",
+    "database-migration-tool": "Static SQL analysis only; does not connect or apply migrations.",
+    "backend-decision-engine": "Advisory decision support only."
+  }
+}

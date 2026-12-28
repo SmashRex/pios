@@ -36,6 +36,23 @@ export async function deleteTopicWatcher(name: string): Promise<boolean> {
   return deleted.length > 0;
 }
 
+export async function getTopicWatcherById(id: string): Promise<TopicWatcher | null> {
+  const rows = await db
+    .select()
+    .from(topicWatchers)
+    .where(eq(topicWatchers.id, id))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+export async function deleteTopicWatcherById(id: string): Promise<boolean> {
+  const deleted = await db
+    .delete(topicWatchers)
+    .where(eq(topicWatchers.id, id))
+    .returning({ id: topicWatchers.id });
+  return deleted.length > 0;
+}
+
 export async function queueTopicWatcherMatches(now = new Date()): Promise<number> {
   const since = new Date(now.getTime() - 60 * 60_000);
   const [watchers, stories] = await Promise.all([

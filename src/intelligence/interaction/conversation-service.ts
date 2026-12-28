@@ -10,11 +10,14 @@ import { describeNow } from "../../current-date-and-time.js";
 import {
   deleteStoredDocument,
   excerptAroundMatch,
+  getStoredDocumentById,
   searchStoredDocuments,
 } from "../../documents/store-document.js";
 import {
   createTopicWatcher,
   deleteTopicWatcher,
+  deleteTopicWatcherById,
+  getTopicWatcherById,
   listTopicWatchers,
 } from "../../news/topic-watchers.js";
 import { formatReminderLocalTime, parseReminderRequest } from "../../reminders/reminder-parser.js";
@@ -51,7 +54,7 @@ import {
   type MessageContextType,
 } from "./context-resolver.js";
 import type { ResolvedIntent } from "./intent-contract.js";
-import { resolveIntent } from "./intent-resolver.js";
+import { resolveIntent, resolveIntentDeterministic } from "./intent-resolver.js";
 import {
   applyStylePreferencesToText,
   formatAllStoryLinksResponse,
@@ -78,8 +81,19 @@ import { LANGUAGE_RESOURCE_VERSION, normalizeLanguage } from "./language-normali
 import {
   interpretLanguageUnderstanding,
   interpretationToResolvedIntent,
+  arbitrateDestructiveInterpretations,
+  controlledInterpretationFallback,
+  isDestructiveIntent,
   LANGUAGE_INTERPRETATION_SCHEMA_VERSION,
 } from "../../ai/language-understanding.js";
+import { resolvedIntentSchema } from "./intent-contract.js";
+import { isNegatedOperationalInstruction } from "./intent-resolver.js";
+import {
+  peekDestructiveConfirmationByToken,
+  consumeDestructiveConfirmation,
+  createDestructiveConfirmation,
+  type DestructiveAction,
+} from "../../safety/destructive-confirmations.js";
 
 export type OutboundMessageContext = {
   contextType: MessageContextType;
@@ -122,6 +136,8 @@ export type ConversationDependencies = {
   listTopicWatchers: typeof listTopicWatchers;
   createTopicWatcher: typeof createTopicWatcher;
   deleteTopicWatcher: typeof deleteTopicWatcher;
+  deleteTopicWatcherById: typeof deleteTopicWatcherById;
+  getTopicWatcherById: typeof getTopicWatcherById;
   createReminder: typeof createReminder;
   listReminders: typeof listReminders;
   findReminderByReference: typeof findReminderByReference;
@@ -130,6 +146,7 @@ export type ConversationDependencies = {
   cancelReminder: typeof cancelReminder;
   searchStoredDocuments: typeof searchStoredDocuments;
   deleteStoredDocument: typeof deleteStoredDocument;
+  getStoredDocumentById: typeof getStoredDocumentById;
   askAi: typeof askAiWithFallback;
   loadPrompt: typeof loadPrompt;
   loadPlaybook: typeof loadPlaybook;
@@ -185,6 +202,8 @@ const defaultDependencies: ConversationDependencies = {
   listTopicWatchers,
   createTopicWatcher,
   deleteTopicWatcher,
+  deleteTopicWatcherById,
+  getTopicWatcherById,
   createReminder,
   listReminders,
   findReminderByReference,
@@ -193,6 +212,7 @@ const defaultDependencies: ConversationDependencies = {
   cancelReminder,
   searchStoredDocuments,
   deleteStoredDocument,
+  getStoredDocumentById,
   askAi: askAiWithFallback,
   loadPrompt,
   loadPlaybook,
@@ -206,6 +226,17 @@ const defaultDependencies: ConversationDependencies = {
 
 function isValidHttpUrl(url: string | null | undefined): boolean {
   return Boolean(url && /^https?:\/\//i.test(url));
+}
+
+function buildBlockedIntent(): ResolvedIntent {
+  return resolvedIntentSchema.parse({
+    intent: "GENERAL_CONVERSATION",
+    confidence: 1,
+    needsClarification: true,
+    recommendedPlaybookId: "general-conversation",
+    reason: "Destructive confirmation did not pass",
+    source: "deterministic",
+  });
 }
 
 function matchesToContextItems(
@@ -258,6 +289,114 @@ export async function handleConversationMessage(
 
   // 1. Load durable conversational context for this chat.
   const ctxRecord = await deps.contextStore.get(input.chatId);
+  let intent: ResolvedIntent | null = null;
+  let confirmedDestructiveAction: DestructiveAction | null = null;
+  let confirmedTargetSnapshot: Record<string, unknown> = {};
+  if (isNegatedOperationalInstruction(normalizedText)) {
+    intent = resolvedIntentSchema.parse({
+      intent: "GENERAL_CONVERSATION",
+      confidence: 1,
+      needsClarification: false,
+      recommendedPlaybookId: "general-conversation",
+      reason: "Negated instruction; the requested action was not executed",
+      source: "deterministic",
+    });
+  }
+  const confirmationMatch = /^confirm\s+([0-9a-f-]{36})$/i.exec(normalizedText);
+  if (confirmationMatch) {
+    let confirmation: Awaited<ReturnType<typeof peekDestructiveConfirmationByToken>>;
+    try {
+      confirmation = await peekDestructiveConfirmationByToken({
+        chatId: input.chatId,
+        token: confirmationMatch[1]!,
+        now,
+      });
+    } catch (error) {
+      const reply = "I couldn't safely verify that confirmation because of a database error. No action was taken.";
+      await deps.contextStore.upsert(input.chatId, {
+        lastUserMessage: originalText,
+        lastAssistantMessage: reply,
+      });
+      return {
+        text: reply,
+        intent: buildBlockedIntent(),
+        playbookId: null,
+        playbookStatus: "confirmation_failed",
+        execution: null,
+        qualityChecks: [
+          evaluateCheck({
+            id: "destructive_confirmation_verified",
+            label: "Destructive confirmation verified",
+            condition: false,
+            evidence: "Confirmation database lookup failed",
+            failOutcome: "failed",
+            humanReviewRequired: true,
+          }),
+        ],
+      };
+    }
+    if (confirmation.status === "confirmed") {
+      const record = confirmation.confirmation;
+      confirmedDestructiveAction = record.action;
+      confirmedTargetSnapshot = record.targetSnapshot;
+      if (record.action === "delete_document") {
+        intent = resolvedIntentSchema.parse({
+          intent: "DELETE_DOCUMENT",
+          confidence: 1,
+          documentReference: { documentId: record.targetId, query: null, refersToPrevious: false },
+          needsClarification: false,
+          recommendedPlaybookId: "document-intelligence",
+          reason: "Explicit owner confirmation for exact document target",
+          source: "deterministic",
+        });
+      } else if (record.action === "cancel_reminder") {
+        intent = resolvedIntentSchema.parse({
+          intent: "CANCEL_REMINDER",
+          confidence: 1,
+          reminderReference: { reminderId: record.targetId, query: null, position: null, refersToPrevious: false },
+          needsClarification: false,
+          recommendedPlaybookId: "reminder-management",
+          reason: "Explicit owner confirmation for exact reminder target",
+          source: "deterministic",
+        });
+      } else {
+        intent = resolvedIntentSchema.parse({
+          intent: "REMOVE_TOPIC_WATCH",
+          confidence: 1,
+          watchName: record.targetId,
+          needsClarification: false,
+          recommendedPlaybookId: "topic-monitoring",
+          reason: "Explicit owner confirmation for exact topic watch target",
+          source: "deterministic",
+        });
+      }
+    } else {
+      const reply = confirmation.status === "expired"
+        ? "That destructive-action confirmation has expired. Start the request again."
+        : "That confirmation token is missing or belongs to a different request.";
+      await deps.contextStore.upsert(input.chatId, {
+        lastUserMessage: originalText,
+        lastAssistantMessage: reply,
+      });
+      return {
+        text: reply,
+        intent: buildBlockedIntent(),
+        playbookId: null,
+        playbookStatus: "confirmation_failed",
+        execution: null,
+        qualityChecks: [
+          evaluateCheck({
+            id: "destructive_confirmation_verified",
+            label: "Destructive confirmation verified",
+            condition: false,
+            evidence: reply,
+            failOutcome: "failed",
+            humanReviewRequired: true,
+          }),
+        ],
+      };
+    }
+  }
   const repliedBriefId =
     input.repliedEntity?.entityType === "brief" ? input.repliedEntity.entityId : null;
   const repliedMessageContext =
@@ -278,7 +417,9 @@ export async function handleConversationMessage(
   // 2. AI interpretation is the first semantic stage for natural-language messages.
   // The deterministic resolver remains a safety fallback and backend validation aid.
   let aiInterpretation: Awaited<ReturnType<typeof interpretLanguageUnderstanding>> = null;
-  if (isGeminiConfigured) {
+  let aiInterpretationAttempted = false;
+  if (!intent && isGeminiConfigured) {
+    aiInterpretationAttempted = true;
     const boundedContext = [
       ctxRecord?.lastUserMessage ? `Previous user message: ${ctxRecord.lastUserMessage.slice(0, 500)}` : null,
       ctxRecord?.lastAssistantMessage ? `Previous assistant message: ${ctxRecord.lastAssistantMessage.slice(0, 500)}` : null,
@@ -294,7 +435,7 @@ export async function handleConversationMessage(
     });
   }
 
-  const deterministicFallback = await deps.resolveIntent(normalizedText, {
+  const intentContext = {
     hasRecentBrief: Boolean(ctxRecord?.lastBriefId || repliedBriefId || hasRecentListContext),
     hasActiveStory: Boolean(
       (ctxRecord?.lastStoryPosition && ctxRecord?.lastBriefId) ||
@@ -311,13 +452,48 @@ export async function handleConversationMessage(
     lastTopic: ctxRecord?.lastTopic ?? null,
     now,
     timeZone,
-  });
-  const intent = aiInterpretation
-    ? interpretationToResolvedIntent(
-        aiInterpretation.interpretation,
-        `AI language interpretation ${aiInterpretation.modelId} / prompt ${aiInterpretation.promptVersion}`
-      )
-    : deterministicFallback;
+  };
+  const deterministicSafety =
+    intent ??
+    resolveIntentDeterministic(normalizedText, intentContext);
+  const deterministicFallback =
+    intent ? intent : await deps.resolveIntent(normalizedText, intentContext);
+  if (!intent) {
+    if (aiInterpretation) {
+      try {
+        const aiResolved = interpretationToResolvedIntent(
+          aiInterpretation.interpretation,
+          `AI language interpretation ${aiInterpretation.modelId} / prompt ${aiInterpretation.promptVersion}`
+        );
+        if (isDestructiveIntent(aiResolved.intent) || isDestructiveIntent(deterministicSafety?.intent ?? "GENERAL_CONVERSATION")) {
+          intent = arbitrateDestructiveInterpretations({
+            deterministic: deterministicSafety,
+            ai: aiResolved,
+            originalText: originalText,
+          });
+        } else {
+          intent = aiResolved;
+        }
+      } catch (error) {
+        intent = controlledInterpretationFallback(
+          error instanceof Error
+            ? `Malformed AI interpretation: ${error.message.slice(0, 300)}`
+            : "Malformed AI interpretation"
+        );
+      }
+    } else {
+      if (
+        aiInterpretationAttempted &&
+        isDestructiveIntent(deterministicSafety?.intent ?? "GENERAL_CONVERSATION")
+      ) {
+        intent = controlledInterpretationFallback(
+          "AI interpretation was unavailable or malformed for a destructive deterministic decision"
+        );
+      } else {
+        intent = deterministicFallback;
+      }
+    }
+  }
 
   // 3. Clarification required before running any operational workflow.
   if (intent.needsClarification && intent.clarificationQuestion) {
@@ -465,6 +641,78 @@ export async function handleConversationMessage(
     console.warn(`[playbooks] failed to load "${playbookEntry.id}":`, (err as Error).message);
   }
 
+  const destructiveAction =
+    intent.intent === "DELETE_DOCUMENT"
+      ? "delete_document"
+      : intent.intent === "CANCEL_REMINDER"
+        ? "cancel_reminder"
+        : intent.intent === "REMOVE_TOPIC_WATCH"
+          ? "remove_topic_watch"
+          : null;
+  let blockedResponseText = "";
+  if (destructiveAction) {
+    const requiredApproval =
+      destructiveAction === "delete_document"
+        ? "delete_document"
+        : destructiveAction === "cancel_reminder"
+          ? "cancel_reminder"
+          : "remove_topic_watch";
+    const availableCapabilities = new Set([
+      "document_store",
+      "document_search",
+      "document_delete",
+      "reminder_store",
+      "scheduler_delivery",
+      "telegram_reply",
+      "topic_watcher_store",
+      "keyword_matching",
+    ]);
+    const missingCapability = playbookEntry.requiredCapabilities.find(
+      (capability) => !availableCapabilities.has(capability)
+    );
+    const approvalPresent =
+      confirmedDestructiveAction === destructiveAction &&
+      playbookEntry.requiresOwnerApprovalFor.includes(requiredApproval);
+    if (
+      !loadedPlaybook ||
+      loadedPlaybook.frontmatter.status !== "active" ||
+      missingCapability ||
+      (confirmedDestructiveAction !== null && !approvalPresent)
+    ) {
+      const reason = !loadedPlaybook
+        ? `Required playbook "${playbookEntry.id}" failed to load`
+        : loadedPlaybook.frontmatter.status !== "active"
+          ? `Required playbook "${playbookEntry.id}" is inactive`
+          : missingCapability
+            ? `Required capability "${missingCapability}" is unavailable`
+            : "Owner approval is absent";
+      blockedResponseText = `I could not perform that destructive action safely: ${reason}. No action was taken.`;
+      await deps.contextStore.upsert(input.chatId, {
+        lastIntent: intent.intent,
+        lastPlaybookId: playbookEntry.id,
+        lastUserMessage: originalText,
+        lastAssistantMessage: blockedResponseText,
+      });
+      return {
+        text: blockedResponseText,
+        intent,
+        playbookId: playbookEntry.id,
+        playbookStatus: "blocked",
+        execution: null,
+        qualityChecks: [
+          evaluateCheck({
+            id: "destructive_prerequisites_verified",
+            label: "Destructive prerequisites verified",
+            condition: false,
+            evidence: reason,
+            failOutcome: "failed",
+            humanReviewRequired: true,
+          }),
+        ],
+      };
+    }
+  }
+
   const execution = await deps.startPlaybookExecution({
     chatId: input.chatId,
     telegramUpdateId: input.updateId ?? null,
@@ -485,6 +733,40 @@ export async function handleConversationMessage(
     },
     capabilitiesInvoked: [],
   });
+
+  if (destructiveAction && confirmedDestructiveAction && !execution.durablyRecorded) {
+    const responseText = "I could not durably record this destructive action, so no action was taken.";
+    const failedChecks = [
+      evaluateCheck({
+        id: "execution_record_verified",
+        label: "Destructive execution record durably established",
+        condition: false,
+        evidence: "Execution start persistence failed before the destructive side effect",
+        failOutcome: "failed",
+        humanReviewRequired: true,
+      }),
+    ];
+    await deps.finishPlaybookExecution(execution, {
+      qualityChecks: failedChecks,
+      deliveryStatus: "skipped",
+      error: "Destructive execution record persistence failed",
+    });
+    await deps.contextStore.upsert(input.chatId, {
+      lastIntent: intent.intent,
+      lastPlaybookId: playbookEntry.id,
+      lastExecutionId: execution.id,
+      lastUserMessage: originalText,
+      lastAssistantMessage: responseText,
+    });
+    return {
+      text: responseText,
+      intent,
+      playbookId: playbookEntry.id,
+      playbookStatus: playbookEntry.status,
+      execution,
+      qualityChecks: failedChecks,
+    };
+  }
 
   const capabilitiesInvoked: string[] = [];
   let responseText = "";
@@ -917,17 +1199,107 @@ export async function handleConversationMessage(
           });
           break;
         }
-        capabilitiesInvoked.push("deleteTopicWatcher");
-        const removed = await deps.deleteTopicWatcher(intent.watchName);
-        responseText = removed
-          ? `Topic watch "${intent.watchName}" removed.`
-          : `I couldn't find a topic watch named "${intent.watchName}".`;
+        if (confirmedDestructiveAction === "remove_topic_watch") {
+          const confirmationTarget = intent.watchName;
+          const watcher = await deps.getTopicWatcherById(confirmationTarget);
+          if (!watcher) {
+            responseText = `I couldn't find that topic watch anymore. No action was taken.`;
+            qualityChecks = verifyWatchChecks({
+              action: "remove",
+              succeeded: false,
+              detail: "Confirmed topic watch target no longer exists",
+            });
+            break;
+          }
+          if (
+            typeof confirmedTargetSnapshot.name === "string" &&
+            watcher.name !== confirmedTargetSnapshot.name
+          ) {
+            responseText = "The confirmed topic watch changed before execution. No action was taken.";
+            qualityChecks = verifyWatchChecks({
+              action: "remove",
+              succeeded: false,
+              detail: "Confirmed target snapshot no longer matches the current watch",
+            });
+            break;
+          }
+          let claimed: Awaited<ReturnType<typeof consumeDestructiveConfirmation>>;
+          try {
+            claimed = await consumeDestructiveConfirmation({
+              chatId: input.chatId,
+              token: input.text.trim().replace(/^confirm\s+/i, ""),
+              action: "remove_topic_watch",
+              targetId: watcher.id,
+              now,
+            });
+          } catch {
+            responseText = "I couldn't safely claim that confirmation. No watch was removed.";
+            qualityChecks = verifyWatchChecks({
+              action: "remove",
+              succeeded: false,
+              detail: "Confirmation atomic consumption failed",
+            });
+            break;
+          }
+          if (claimed.status !== "confirmed") {
+            responseText = "That watch confirmation is no longer valid. No watch was removed.";
+            qualityChecks = verifyWatchChecks({
+              action: "remove",
+              succeeded: false,
+              detail: `Confirmation claim status: ${claimed.status}`,
+            });
+            break;
+          }
+          capabilitiesInvoked.push("deleteTopicWatcherById");
+          const removed = await deps.deleteTopicWatcherById(watcher.id);
+          responseText = removed
+            ? `Topic watch "${watcher.name}" removed.`
+            : `I couldn't find a topic watch named "${watcher.name}".`;
+          qualityChecks = verifyWatchChecks({
+            action: "remove",
+            succeeded: removed,
+            detail: removed
+              ? `Deleted topic watch "${watcher.name}"`
+              : `Topic watch "${watcher.name}" was not found`,
+          });
+          break;
+        }
+        const watchers = await deps.listTopicWatchers();
+        const matches = watchers.filter(
+          (item) => item.name.toLowerCase() === intent.watchName!.trim().toLowerCase()
+        );
+        if (matches.length === 0) {
+          responseText = `I couldn't find a topic watch named "${intent.watchName}". No action was taken.`;
+          qualityChecks = verifyWatchChecks({
+            action: "remove",
+            succeeded: false,
+            detail: `Topic watch "${intent.watchName}" was not found`,
+          });
+          break;
+        }
+        if (matches.length > 1) {
+          responseText = `Multiple topic watches match "${intent.watchName}". Please give the exact watch ID or exact name.`;
+          qualityChecks = verifyWatchChecks({
+            action: "remove",
+            succeeded: false,
+            detail: "Ambiguous topic watch name",
+          });
+          break;
+        }
+        const watcher = matches[0]!;
+        const confirmation = await createDestructiveConfirmation({
+          chatId: input.chatId,
+          action: "remove_topic_watch",
+          targetId: watcher.id,
+          targetLabel: watcher.name,
+          targetSnapshot: { id: watcher.id, name: watcher.name },
+          now,
+        });
+        responseText = `This will remove topic watch "${watcher.name}". Reply exactly: CONFIRM ${confirmation.token}`;
         qualityChecks = verifyWatchChecks({
           action: "remove",
-          succeeded: removed,
-          detail: removed
-            ? `Deleted topic watch "${intent.watchName}"`
-            : `Topic watch "${intent.watchName}" was not found`,
+          succeeded: false,
+          detail: "Exact topic watch target identified; owner confirmation is required",
         });
         break;
       }
@@ -971,18 +1343,173 @@ export async function handleConversationMessage(
           ];
           break;
         }
-        capabilitiesInvoked.push("deleteStoredDocument");
-        const deleted = await deps.deleteStoredDocument(documentId);
-        responseText = deleted
-          ? `Stored document ${documentId} deleted.`
-          : `I couldn't find a stored document with ID ${documentId}.`;
+        if (confirmedDestructiveAction === "delete_document") {
+          const document = await deps.getStoredDocumentById(documentId);
+          if (!document) {
+            responseText = `I couldn't find stored document ${documentId} anymore. No action was taken.`;
+            qualityChecks = [
+              evaluateCheck({
+                id: "deletion_verified",
+                label: "Document deletion target revalidated",
+                condition: false,
+                evidence: `Document ID ${documentId} no longer exists`,
+                failOutcome: "failed",
+                humanReviewRequired: true,
+              }),
+            ];
+            break;
+          }
+          if (
+            typeof confirmedTargetSnapshot.filename === "string" &&
+            document.filename !== confirmedTargetSnapshot.filename
+          ) {
+            responseText = "The confirmed document changed before execution. No action was taken.";
+            qualityChecks = [
+              evaluateCheck({
+                id: "deletion_verified",
+                label: "Document deletion target snapshot revalidated",
+                condition: false,
+                evidence: "Confirmed document filename no longer matches",
+                failOutcome: "failed",
+                humanReviewRequired: true,
+              }),
+            ];
+            break;
+          }
+          if (
+            typeof confirmedTargetSnapshot.sha256 === "string" &&
+            document.sha256 !== confirmedTargetSnapshot.sha256
+          ) {
+            responseText = "The confirmed document contents changed before execution. No action was taken.";
+            qualityChecks = [
+              evaluateCheck({
+                id: "deletion_verified",
+                label: "Document deletion content revalidated",
+                condition: false,
+                evidence: "Confirmed document SHA-256 no longer matches",
+                failOutcome: "failed",
+                humanReviewRequired: true,
+              }),
+            ];
+            break;
+          }
+          if (
+            typeof confirmedTargetSnapshot.sizeBytes === "number" &&
+            document.sizeBytes !== confirmedTargetSnapshot.sizeBytes
+          ) {
+            responseText = "The confirmed document changed size before execution. No action was taken.";
+            qualityChecks = [
+              evaluateCheck({
+                id: "deletion_verified",
+                label: "Document deletion size revalidated",
+                condition: false,
+                evidence: "Confirmed document size no longer matches",
+                failOutcome: "failed",
+                humanReviewRequired: true,
+              }),
+            ];
+            break;
+          }
+          let claimed: Awaited<ReturnType<typeof consumeDestructiveConfirmation>>;
+          try {
+            claimed = await consumeDestructiveConfirmation({
+              chatId: input.chatId,
+              token: input.text.trim().replace(/^confirm\s+/i, ""),
+              action: "delete_document",
+              targetId: document.id,
+              now,
+            });
+          } catch {
+            responseText = "I couldn't safely claim that confirmation. No document was deleted.";
+            qualityChecks = [
+              evaluateCheck({
+                id: "deletion_verified",
+                label: "Document confirmation claim",
+                condition: false,
+                evidence: "Confirmation atomic consumption failed",
+                failOutcome: "failed",
+                humanReviewRequired: true,
+              }),
+            ];
+            break;
+          }
+          if (claimed.status !== "confirmed") {
+            responseText = "That document confirmation is no longer valid. No document was deleted.";
+            qualityChecks = [
+              evaluateCheck({
+                id: "deletion_verified",
+                label: "Document confirmation claim",
+                condition: false,
+                evidence: `Confirmation claim status: ${claimed.status}`,
+                failOutcome: "failed",
+                humanReviewRequired: true,
+              }),
+            ];
+            break;
+          }
+          capabilitiesInvoked.push("deleteStoredDocument");
+          const deleted = await deps.deleteStoredDocument(documentId, {
+            filename: typeof confirmedTargetSnapshot.filename === "string"
+              ? confirmedTargetSnapshot.filename
+              : undefined,
+            sha256: typeof confirmedTargetSnapshot.sha256 === "string"
+              ? confirmedTargetSnapshot.sha256
+              : undefined,
+            sizeBytes: typeof confirmedTargetSnapshot.sizeBytes === "number"
+              ? confirmedTargetSnapshot.sizeBytes
+              : undefined,
+          });
+          responseText = deleted
+            ? `Stored document ${documentId} deleted.`
+            : `I couldn't find a stored document with ID ${documentId}.`;
+          qualityChecks = [
+            evaluateCheck({
+              id: "deletion_verified",
+              label: "Document deletion verified",
+              condition: deleted,
+              evidence: deleted ? `Deleted document ID ${documentId}` : `Document ID ${documentId} not found`,
+              failOutcome: "needs_review",
+            }),
+          ];
+          break;
+        }
+        const document = await deps.getStoredDocumentById(documentId);
+        if (!document) {
+          responseText = `I couldn't find a stored document with ID ${documentId}. No action was taken.`;
+          qualityChecks = [
+            evaluateCheck({
+              id: "deletion_verified",
+              label: "Document deletion target confirmed",
+              condition: false,
+              evidence: `Document ID ${documentId} not found`,
+              failOutcome: "needs_review",
+              humanReviewRequired: true,
+            }),
+          ];
+          break;
+        }
+        const confirmation = await createDestructiveConfirmation({
+          chatId: input.chatId,
+          action: "delete_document",
+          targetId: document.id,
+          targetLabel: document.filename,
+          targetSnapshot: {
+            id: document.id,
+            filename: document.filename,
+            sha256: document.sha256,
+            sizeBytes: document.sizeBytes,
+          },
+          now,
+        });
+        responseText = `This will delete document "${document.filename}" (${document.id}). Reply exactly: CONFIRM ${confirmation.token}`;
         qualityChecks = [
           evaluateCheck({
             id: "deletion_verified",
-            label: "Document deletion verified",
-            condition: deleted,
-            evidence: deleted ? `Deleted document ID ${documentId}` : `Document ID ${documentId} not found`,
+            label: "Document deletion target confirmed",
+            condition: true,
+            evidence: `Exact document ID ${document.id} identified; owner confirmation is required`,
             failOutcome: "needs_review",
+            humanReviewRequired: true,
           }),
         ];
         break;
@@ -1342,10 +1869,99 @@ export async function handleConversationMessage(
           break;
         }
 
+        if (
+          isComplete === false &&
+          confirmedDestructiveAction === "cancel_reminder"
+        ) {
+          if (
+            (typeof confirmedTargetSnapshot.title === "string" &&
+              found.reminder.title !== confirmedTargetSnapshot.title) ||
+            (typeof confirmedTargetSnapshot.status === "string" &&
+              found.reminder.status !== confirmedTargetSnapshot.status) ||
+            (typeof confirmedTargetSnapshot.dueAt === "string" &&
+              found.reminder.dueAt.toISOString() !== confirmedTargetSnapshot.dueAt)
+          ) {
+            responseText = "The confirmed reminder changed before execution. No action was taken.";
+            qualityChecks = verifyReminderChecks({
+              action: "cancel",
+              persistedId: found.reminder.id,
+              succeeded: false,
+              detail: "Confirmed reminder snapshot no longer matches",
+            });
+            break;
+          }
+        }
+
+        if (!isComplete && confirmedDestructiveAction !== "cancel_reminder") {
+          const confirmation = await createDestructiveConfirmation({
+            chatId: input.chatId,
+            action: "cancel_reminder",
+            targetId: found.reminder.id,
+            targetLabel: found.reminder.title,
+            targetSnapshot: {
+              id: found.reminder.id,
+              title: found.reminder.title,
+              status: found.reminder.status,
+              dueAt: found.reminder.dueAt.toISOString(),
+            },
+            now,
+          });
+          responseText = `This will cancel reminder "${found.reminder.title}". Reply exactly: CONFIRM ${confirmation.token}`;
+          qualityChecks = verifyReminderChecks({
+            action: "cancel",
+            persistedId: found.reminder.id,
+            succeeded: false,
+            detail: "Exact reminder target identified; owner confirmation is required",
+          });
+          break;
+        }
+
+        if (!isComplete && confirmedDestructiveAction === "cancel_reminder") {
+          let claimed: Awaited<ReturnType<typeof consumeDestructiveConfirmation>>;
+          try {
+            claimed = await consumeDestructiveConfirmation({
+              chatId: input.chatId,
+              token: input.text.trim().replace(/^confirm\s+/i, ""),
+              action: "cancel_reminder",
+              targetId: found.reminder.id,
+              now,
+            });
+          } catch {
+            responseText = "I couldn't safely claim that confirmation. No reminder was cancelled.";
+            qualityChecks = verifyReminderChecks({
+              action: "cancel",
+              persistedId: found.reminder.id,
+              succeeded: false,
+              detail: "Confirmation atomic consumption failed",
+            });
+            break;
+          }
+          if (claimed.status !== "confirmed") {
+            responseText = "That reminder confirmation is no longer valid. No reminder was cancelled.";
+            qualityChecks = verifyReminderChecks({
+              action: "cancel",
+              persistedId: found.reminder.id,
+              succeeded: false,
+              detail: `Confirmation claim status: ${claimed.status}`,
+            });
+            break;
+          }
+        }
+
         capabilitiesInvoked.push(isComplete ? "completeReminder" : "cancelReminder");
         const result = isComplete
           ? await deps.completeReminder(input.chatId, found.reminder.id)
-          : await deps.cancelReminder(input.chatId, found.reminder.id);
+          : await deps.cancelReminder(input.chatId, found.reminder.id, {
+              title: typeof confirmedTargetSnapshot.title === "string"
+                ? confirmedTargetSnapshot.title
+                : found.reminder.title,
+              status: typeof confirmedTargetSnapshot.status === "string"
+                ? confirmedTargetSnapshot.status as typeof found.reminder.status
+                : found.reminder.status,
+              dueAt: typeof confirmedTargetSnapshot.dueAt === "string"
+                ? new Date(confirmedTargetSnapshot.dueAt)
+                : found.reminder.dueAt,
+            });
         responseText = result
           ? `Reminder "${result.title}" ${isComplete ? "marked complete" : "cancelled"}.`
           : `Could not ${isComplete ? "complete" : "cancel"} that reminder.`;

@@ -131,6 +131,12 @@ const bot = buildBot({
     deletedDocuments.push(id);
     return true;
   },
+  getStoredDocumentById: async (id: string) => ({
+    id,
+    filename: "notes.txt",
+    sha256: "test-sha256",
+    sizeBytes: 1024,
+  }),
   createTopicWatcher: async (name, keywords) => {
     const watcher = {
       id: randomUUID(),
@@ -145,6 +151,13 @@ const bot = buildBot({
   listTopicWatchers: async () => watchers,
   deleteTopicWatcher: async (name) => {
     const index = watchers.findIndex((watcher) => watcher.name === name);
+    if (index < 0) return false;
+    watchers.splice(index, 1);
+    return true;
+  },
+  getTopicWatcherById: async (id: string) => watchers.find((watcher) => watcher.id === id) ?? null,
+  deleteTopicWatcherById: async (id: string) => {
+    const index = watchers.findIndex((watcher) => watcher.id === id);
     if (index < 0) return false;
     watchers.splice(index, 1);
     return true;
@@ -207,8 +220,11 @@ try {
     assert.match(watchReply, /1\.\s+\S+\s+\*\*AI research\*\*/);
     assert.match(watchReply, /gemini · agents/);
     await bot.handleUpdate(update(13, OWNER_CHAT_ID, "/watch remove AI research"));
-    assert.match(replies.at(-1) ?? "", /removed/);
-    assert.equal(genericMessages.length, 1);
+    const watchConfirmation = /\/confirm ([0-9a-f-]{36})/i.exec(replies.at(-1) ?? "")?.[1];
+    assert.ok(watchConfirmation);
+    await bot.handleUpdate(update(18, OWNER_CHAT_ID, `/confirm ${watchConfirmation}`));
+    assert.equal(genericMessages.at(-1), `/confirm ${watchConfirmation}`);
+    assert.equal(watchers.length, 1, "watch removal must wait for shared orchestrator confirmation");
   });
 
   await test("document search and delete commands use their dedicated services", async () => {
@@ -218,9 +234,11 @@ try {
     assert.match(replies[before] ?? "", /notes\.txt/);
     assert.match(replies[before] ?? "", /Stored evidence/);
     await bot.handleUpdate(update(15, OWNER_CHAT_ID, `/docdelete ${id}`));
-    assert.match(replies.at(-1) ?? "", /deleted/);
-    assert.deepEqual(deletedDocuments, [id]);
-    assert.equal(genericMessages.length, 1);
+    const documentConfirmation = /\/confirm ([0-9a-f-]{36})/i.exec(replies.at(-1) ?? "")?.[1];
+    assert.ok(documentConfirmation);
+    await bot.handleUpdate(update(19, OWNER_CHAT_ID, `/confirm ${documentConfirmation}`));
+    assert.equal(genericMessages.at(-1), `/confirm ${documentConfirmation}`);
+    assert.deepEqual(deletedDocuments, [], "document deletion must wait for shared orchestrator confirmation");
   });
 
   await test("empty stored-news results explain scheduled collection and stored-only evidence", async () => {

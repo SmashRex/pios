@@ -25,9 +25,9 @@
 |---|---|
 | `/start` | Sends online status message and chat ID. |
 | `/brief` / `/brief <hours>` | Builds/reuses stored-news brief in `OWNER_TIME_ZONE`. |
-| `/watch add|list|remove` or natural language ("Monitor AI agents") | Lists, creates, or removes literal keyword watchers. |
-| `/remind <text>`, list/done/cancel natural-language requests | Creates, lists, reschedules, completes, or cancels persistent reminders in `OWNER_TIME_ZONE`. |
-| TXT/PDF/DOCX upload, `/docsearch <q>`, `/docdelete <uuid>` | When `DOCUMENTS_ENABLED=true`, parses, searches, or deletes stored plaintext documents. |
+| `/watch add|list|remove` or natural language ("Monitor AI agents") | Lists and creates literal keyword watchers. Removal requires exact target resolution and `/confirm <token>`. |
+| `/remind <text>`, list/done/cancel natural-language requests | Creates, lists, reschedules, and completes persistent reminders. Cancellation requires exact target resolution and explicit confirmation. |
+| TXT/PDF/DOCX upload, `/docsearch <q>`, `/docdelete <uuid>` | When `DOCUMENTS_ENABLED=true`, parses and searches stored plaintext documents. Deletion requires exact UUID lookup and `/confirm <token>`. |
 | Category/topic/time news ("AI and technology news", "What is happening in Nigeria AI space") | Searches stored feeds via word-boundary ranking (`stored-news-search.ts`) and formats clean Unicode with per-item category emoji and trust badge (`official source` / `reputable press`) — never unsolicited links. |
 | "Explain 2", "link for 2", "original link", direct Telegram reply | Resolves numbered or active story accurately from `telegram_message_contexts` or `conversation_context`; links return canonical URLs directly without triggering story explanations. |
 | Style directives ("Send emojis", "Be brief", "Explain more", "Use simple English", "Structure your answers", "No emojis") | Persists `conversation_context.style_preferences` and shapes formatting/prompts across turns. |

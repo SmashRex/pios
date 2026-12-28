@@ -1,4 +1,4 @@
-import { desc, eq, ilike } from "drizzle-orm";
+import { and, desc, eq, ilike } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { documents } from "../db/schema.js";
 import { extractDocument } from "./extract-document.js";
@@ -51,12 +51,41 @@ export async function searchStoredDocuments(query: string) {
     .limit(5);
 }
 
-export async function deleteStoredDocument(id: string): Promise<boolean> {
+export async function deleteStoredDocument(
+  id: string,
+  expected?: { filename?: string; sha256?: string; sizeBytes?: number }
+): Promise<boolean> {
+  const conditions = [eq(documents.id, id)];
+  if (expected?.filename) conditions.push(eq(documents.filename, expected.filename));
+  if (expected?.sha256) conditions.push(eq(documents.sha256, expected.sha256));
+  if (expected?.sizeBytes !== undefined) conditions.push(eq(documents.sizeBytes, expected.sizeBytes));
   const deleted = await db
     .delete(documents)
-    .where(eq(documents.id, id))
+    .where(and(...conditions))
     .returning({ id: documents.id });
   return deleted.length > 0;
+}
+
+export async function getStoredDocumentById(id: string): Promise<{
+  id: string;
+  filename: string;
+  sha256: string;
+  sizeBytes: number;
+} | null> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) {
+    return null;
+  }
+  const rows = await db
+    .select({
+      id: documents.id,
+      filename: documents.filename,
+      sha256: documents.sha256,
+      sizeBytes: documents.sizeBytes,
+    })
+    .from(documents)
+    .where(eq(documents.id, id))
+    .limit(1);
+  return rows[0] ?? null;
 }
 
 export function excerptAroundMatch(text: string, query: string): string {

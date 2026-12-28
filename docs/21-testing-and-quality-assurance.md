@@ -5,7 +5,7 @@
 PIOS enforces a strict separation between **offline unit/black-box suites**, **guarded disposable PostgreSQL tests**, **mocked API adapter tests**, and **live runtime probes**:
 
 1. Every automated offline command (`npm test`, `npm run test:intelligence`, `npm run test:blackbox`) sets `NODE_ENV=test`, `PIOS_DISABLE_DB_PERSISTENCE=true`, and clears live `DATABASE_URL` / `GEMINI_API_KEY1` / `TELEGRAM_BOT_TOKEN` before importing `src/` modules. `src/config.ts` and `src/intelligence/playbooks/executor.ts` honor `PIOS_DISABLE_DB_PERSISTENCE=true` so tests **never insert, update, or delete live Neon PostgreSQL rows**.
-2. DB-mutating scripts (`npm run test:db` and `scripts/test-message-context-db.ts`) invoke `scripts/test-db-guard.ts` (`prepareIsolatedDbEnv()` + `assertDisposableTestDatabase(db)`). They **refuse to execute and exit `1`** unless BOTH `PIOS_ALLOW_DB_TESTS=true` AND an explicit disposable `PIOS_TEST_DATABASE_URL` (non-`neondb`) are provided.
+2. DB-mutating scripts (`npm run test:db`, `scripts/test-message-context-db.ts`, and `npm run test:confirmations:db`) invoke `scripts/test-db-guard.ts` when available. The original application database may be used only for an explicitly authorized development/test run; the guard requires explicit test flags and must verify the actual database identity. It must not be assumed that a Neon hostname or `neondb` name alone proves safety.
 
 ## Verification commands
 
@@ -18,7 +18,9 @@ PIOS enforces a strict separation between **offline unit/black-box suites**, **g
 | `npm run test:acquisition` | Adversarial stored-news SQL/ranking, live-provider parsing, static HTML indexing, and source lifecycle. | **LOCALLY VERIFIED (offline):** exit 0. |
 | `npm run test:email` | Mocked Resend transport, retries, templates, preferences, and weekly schedule. | **LOCALLY VERIFIED (mocked):** exit 0; not live evidence. |
 | `npm run test:reminders` | In-memory timezone/recurrence/cancellation/completion/retry and retention behavior. | **LOCALLY VERIFIED (offline):** exit 0; not isolated PostgreSQL evidence. |
-| `npm run test:db` | `test-scheduler-persistence.ts` + `test-document-storage.ts` guarded by `test-db-guard.ts`. | **FAIL-CLOSED UNLESS DISPOSABLE TEST DB CONFIGURED:** refuses live `neondb` (exit 1). |
+| `npm run test:safety` | Independent destructive-action side effects: negation, mixed scopes, AI arbitration, malformed parameters, pronouns, reminder title digits and stale targets, duplicate/changed/missing watches and documents, confirmation wrong-owner/action/target/expiry/reuse/concurrency, playbook loading failure, and execution persistence failure. | **BLOCKED after an unexpected `src/db/client.ts` worktree change:** the suite throws `DATABASE_URL is required` when offline tests clear the database URL. |
+| `npm run test:confirmations:db` | Original authorized development database confirmation table, process-map reset, independent two-client concurrency, owner/action/target/expiry/reuse, and synthetic document/reminder/watch orchestrator side effects. | **LOCALLY VERIFIED (PostgreSQL):** 8 checks pass. Synthetic fixtures are cleaned in `finally`. |
+| `npm run test:db` | `test-scheduler-persistence.ts` + `test-document-storage.ts` guarded by `test-db-guard.ts`. | **VERIFIED with explicit original-development DB guard variables:** scheduler and document suites passed. It is not evidence for live production or a separate disposable database. |
 | `npm run build` | Compiles `src/` to `dist/`. | **LOCALLY VERIFIED:** exit 0. |
 
 ## Live runtime checks performed separately

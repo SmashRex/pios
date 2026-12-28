@@ -143,7 +143,15 @@ await test("full reminder lifecycle: create -> list -> reschedule -> complete & 
     now: baseNow,
   });
   assert.equal(cancelled.intent.intent, "CANCEL_REMINDER");
-  assert.match(cancelled.text, /cancelled/i);
+  assert.match(cancelled.text, /CONFIRM/i);
+  const token = /CONFIRM ([0-9a-f-]{36})/i.exec(cancelled.text)?.[1];
+  assert.ok(token);
+  const confirmed = await handleConversationMessage({
+    chatId,
+    text: `CONFIRM ${token}`,
+    now: baseNow,
+  });
+  assert.match(confirmed.text, /cancelled/i);
 });
 
 await test("failed one-time reminder remains retryable and stops after five attempts", async () => {
