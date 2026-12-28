@@ -63,6 +63,7 @@ export type PlaybookExecutionRecord = {
   chatId: number | null;
   telegramUpdateId?: number | null;
   telegramMessageId?: number | null;
+  durablyRecorded?: boolean;
   originalMessage?: string | null;
   normalizedMessage?: string | null;
   languageResourceVersion?: string | null;

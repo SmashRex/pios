@@ -4,7 +4,7 @@
   "datasetVersion": "1.0.0",
   "examplesEvaluated": 20,
   "subsetReason": "bounded live representative subset",
-  "createdAt": "2026-12-26T16:33:36.509Z",
+  "createdAt": "2026-12-28T09:02:26.230Z",
   "routerVersion": "deterministic-v1 + gemini-fallback",
   "promptConfiguration": "intent-resolver-v2",
   "modelConfiguration": "configured-default",

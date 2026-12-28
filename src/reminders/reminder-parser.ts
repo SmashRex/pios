@@ -217,7 +217,7 @@ function parseTimePart(text: string): {
 
 function cleanReminderTitle(raw: string): string {
   const cleaned = raw
-    .replace(/^(?:please\s+)?(?:set\s+(?:a|an)\s+(?:urgent\s+)?(?:daily|weekly|monthly)?\s*reminder\s*(?:for|to|about)?|remind\s+me\s+(?:to|about)?)\s+/i, "")
+    .replace(/^(?:please\s+)?(?:(?:set|create|add)\s+(?:a|an)\s+(?:urgent\s+)?(?:daily|weekly|monthly)?\s*reminder\s*(?:for|to|about)?|remind\s+me\s+(?:to|about)?)\s+/i, "")
     .replace(/\b(?:via|by|over)\s+(?:email|telegram|both(?:\s+email\s+and\s+telegram)?)\b/gi, "")
     .replace(/\b(?:as\s+urgent|urgently)\b/gi, "")
     .replace(/\b(?:every\s+(?:day|morning|evening|week|month)|daily|weekly|monthly)\b/gi, "")
@@ -230,6 +230,7 @@ function cleanReminderTitle(raw: string): string {
     .replace(/\b(?:in\s+(?:wat|utc|gmt|est|edt|pst|pdt|bst|lagos|london|new\s+york))\b/gi, "")
     .replace(/\b(?:[A-Za-z_]+\/[A-Za-z_]+)\b/g, (token) => (isValidTimeZone(token) ? "" : token))
     .replace(/^[\s,:-]+|[\s,.:-]+$/g, "")
+    .replace(/^\s*(?:to|for)\s+/i, "")
     .replace(/\s+/g, " ")
     .trim();
   return cleaned.slice(0, 220);

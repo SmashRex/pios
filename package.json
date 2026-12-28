@@ -17,10 +17,13 @@
     "test:acquisition": "tsx scripts/test-acquisition-and-search.ts",
     "test:email": "tsx scripts/test-email-intelligence.ts",
     "test:reminders": "tsx scripts/test-layer11-reminders-retention.ts",
+    "test:ai-first": "tsx scripts/test-ai-first-language-routing.ts",
     "eval:language": "tsx scripts/eval-language-understanding.ts",
     "eval:language:after": "tsx scripts/eval-language-understanding.ts --after",
     "eval:language:gemini": "tsx scripts/eval-language-understanding-gemini.ts",
     "eval:nigerian": "tsx scripts/eval-nigerian-language-understanding.ts",
+    "eval:ai-first": "tsx scripts/eval-ai-first-adversarial.ts",
+    "eval:ai-first:deterministic": "tsx scripts/eval-ai-first-adversarial-deterministic.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "typecheck:scripts": "tsc --noEmit -p scripts/tsconfig.json"

@@ -12,9 +12,12 @@ Telegram ──long polling (TELEGRAM_MODE=polling) OR webhook POST──> Gramm
   │    ├─ /brief [hours] ──> PostgreSQL stored news + Gemini selection
   │    ├─ /watch add|list|remove ──> PostgreSQL topic_watchers
   │    └─ /docsearch, /docdelete, uploads ──> bounded doc extraction/search
-  └─ natural-language text & replies ──> src/intelligence/ orchestrator:
-       ├─ load durable conversation_context + message-specific telegram_message_contexts
-       ├─ deterministic-first intent resolver (with validated Gemini JSON fallback)
+  └─ natural-language text & replies ──> AI language-understanding + src/intelligence/ orchestrator:
+       ├─ preserve original text
+       ├─ Gemini-first structured interpretation (Zod validated)
+       ├─ bounded persisted context for references and prior meaning
+       ├─ deterministic resolver and strict backend policy as fallback/validation
+       ├─ ordinary conversation bypasses specialized execution
        ├─ playbook resolver & registry (6 active, 6 planned) + quality gates
        ├─ execution audit ledger (playbook_executions + Telegram delivery_status updates)
        └─ response formatter (clean Unicode, per-item emoji/trust badge, style preferences)

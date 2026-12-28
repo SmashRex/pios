@@ -23,6 +23,10 @@ PIOS enforces a strict separation between **offline unit/black-box suites**, **g
 
 ## Live runtime checks performed separately
 
+- **Database migration 0015:** Applied transactionally and verified live on the configured `neondb` application target. The six correlation columns and `playbook_executions_telegram_update_idx` index exist. A synthetic insert/update/delivery test passed and was deleted. No migration-history table was found; this is a migration-state blocker for `drizzle-kit migrate`, not evidence that 0015 was falsely recorded.
+
 - **Repository migration history:** Additive migrations `0000`–`0014` exist in `drizzle/`; no live migration or database cleanup was executed in the latest verification pass.
+- **Gemini-assisted 20-example evaluation:** Live run returned 90.0% accuracy, 86.8% macro F1, 100.0% playbook selection, 95.0% clarification, and 0 mistakes introduced. This does not verify the new AI-first interpretation contract or Telegram owner handling.
+- **Independent 90-example adversarial dataset:** Deterministic fallback measured 45.56% intent accuracy, 65.56% clarification accuracy, and 64.44% playbook-selection accuracy. Live Gemini completion was blocked by 503s, invalid structured output, timeouts, and free-tier quota exhaustion.
 - **Live read-only feed verification:** `fetchFeed` + `parseFeed` verified live against `https://fmcide.gov.ng/feed/` (6 items) and `https://techcabal.com/feed/` (10 items); `https://nitda.gov.ng/feed/` reproduced `unexpected response content type`.
 - **Not yet automated in CI:** Disposable CI test database provisioning for `npm run test:db` and automated live end-to-end Telegram replay of post-remediation flows.

@@ -92,6 +92,18 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
   };
   const bot = new Bot(deps.token || "000000:NOT_CONFIGURED");
 
+  bot.catch((err) => {
+    const message = err.message || "Telegram bot update processing failed";
+    const description = err.error instanceof Error ? err.error.message : message;
+    if (/409|Conflict|getUpdates|terminated by other getUpdates/i.test(description)) {
+      console.error(
+        "[telegram] 409 polling conflict: another getUpdates poller is active. Do not start a second PIOS instance."
+      );
+      return;
+    }
+    console.error("[telegram] update processing failed:", description.slice(0, 500));
+  });
+
   // 1. Only the owner's chat may use the bot. Everyone else is ignored.
   bot.use(async (ctx, next) => {
     const chatId = ctx.chat?.id;

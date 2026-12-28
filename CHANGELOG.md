@@ -2,6 +2,20 @@
 
 This summarizes repository changes, migrations, and the exact verification scope (offline unit/black-box, isolated DB, or live probe) for each milestone.
 
+## 2026-12-28 — AI-first interpretation, migration 0015, and Telegram reliability hardening
+
+- Added an AI-first Gemini structured language-understanding contract that preserves original Telegram text and passes validated interpretations to the orchestrator.
+- Retained deterministic resolution as a fallback/validation aid and moved ordinary conversation to a direct response path without specialized playbook execution.
+- Applied additive migration `0015_execution_trace_correlation.sql` transactionally to the configured live `neondb` application database after confirming missing columns/index. A controlled insert/update/delivery test passed and synthetic data was removed.
+- Fixed execution-start persistence handling so failed inserts are recorded as SQLSTATE-visible, nondurable traces; completion/delivery updates no longer claim a missing execution record.
+- Added duplicate-start protection and explicit 409 getUpdates conflict diagnostics to the Telegram polling lifecycle. No Node process was killed and the owner's manual terminal workflow was preserved.
+- Added playbook/capability architecture documentation and updated handover, roadmap, MVP status, README, architecture, Telegram, AI, and testing documentation.
+- Fixed live Pidgin AI-news routing by remapping Gemini interpretations to active `news-intelligence` instead of planned AI Intelligence.
+- Cleared stale playbook/topic/execution pointers when ambiguity clarification is returned.
+- Fixed reminder title extraction for `Create a reminder ... to ...` and added a live synthetic create/cancel lifecycle verification.
+- Added a 90-example independent adversarial AI-first dataset and deterministic/live evaluation scripts.
+- Live Telegram owner verification now covers greeting, capabilities, Pidgin AI news, story follow-up, planned scholarship rejection, destructive clarification, and reminder create/cancel.
+
 ## 2026-12-28 — Language understanding and Telegram traceability hardening
 
 - Added a versioned deterministic Nigerian English/Pidgin normalization resource while preserving original Telegram text.

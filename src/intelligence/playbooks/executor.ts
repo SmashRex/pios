@@ -41,6 +41,7 @@ export async function startPlaybookExecution(params: {
     chatId: params.chatId,
     telegramUpdateId: params.telegramUpdateId ?? null,
     telegramMessageId: params.telegramMessageId ?? null,
+    durablyRecorded: true,
     originalMessage: params.originalMessage ?? null,
     normalizedMessage: params.normalizedMessage ?? null,
     languageResourceVersion: params.languageResourceVersion ?? null,
@@ -85,7 +86,20 @@ export async function startPlaybookExecution(params: {
       startedAt,
     });
   } catch (err) {
-    console.warn("[playbooks] could not persist execution start:", (err as Error).message);
+    const pgError = err as { code?: string; detail?: string; cause?: { code?: string } };
+    record.durablyRecorded = false;
+    console.error(
+      "[playbooks] execution start persistence failed:",
+      JSON.stringify({
+        sqlstate: pgError.code ?? pgError.cause?.code ?? null,
+        detail: pgError.detail ? pgError.detail.slice(0, 300) : null,
+        chatId: record.chatId,
+        telegramUpdateId: record.telegramUpdateId ?? null,
+        telegramMessageId: record.telegramMessageId ?? null,
+        playbookId: record.playbookId,
+        intent: record.intent,
+      })
+    );
   }
 
   return record;
@@ -101,6 +115,18 @@ export async function finishPlaybookExecution(
     error?: string | null;
   }
 ): Promise<PlaybookExecutionRecord> {
+  if (!record.durablyRecorded) {
+    const finishedAt = new Date();
+    return {
+      ...record,
+      capabilitiesInvoked: params.capabilitiesInvoked ?? record.capabilitiesInvoked,
+      qualityChecks: params.qualityChecks,
+      deliveryStatus: "skipped",
+      status: params.error ? "failed" : params.statusOverride ?? deriveExecutionStatus(params.qualityChecks),
+      error: params.error ?? "Execution was not durably recorded because start persistence failed",
+      finishedAt,
+    };
+  }
   const finishedAt = new Date();
   const status: ExecutionStatus =
     params.error
@@ -152,6 +178,7 @@ export async function updatePlaybookDeliveryStatus(
   if (!isPlaybookDbPersistenceEnabled()) {
     const idx = mockExecutions.findIndex((item) => item.id === executionId);
     if (idx >= 0) {
+      if (!mockExecutions[idx]!.durablyRecorded) return;
       mockExecutions[idx] = {
         ...mockExecutions[idx]!,
         deliveryStatus: params.deliveryStatus,

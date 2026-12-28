@@ -14,10 +14,12 @@ const scheduler = createScheduler({
   pollIntervalMs: config.SCHEDULER_POLL_INTERVAL_MS,
 });
 let telegramRunner: ReturnType<typeof run> | undefined;
+let telegramPollerStarted = false;
 
 app.addHook("onClose", async () => {
   await scheduler.stop();
   await telegramRunner?.stop();
+  telegramPollerStarted = false;
   await pool.end();
 });
 
@@ -65,18 +67,27 @@ if (databaseReady) {
 }
 
 if (config.TELEGRAM_MODE === "polling") {
-  if (isTelegramConfigured) {
+  if (isTelegramConfigured && !telegramPollerStarted) {
+    telegramPollerStarted = true;
     try {
       await bot.init();
       telegramRunner = run(bot);
       app.log.info(`Telegram polling started as @${bot.botInfo.username}`);
     } catch (err) {
+      telegramPollerStarted = false;
+      const message = (err as Error).message ?? "";
+      if (/409|Conflict|getUpdates|terminated by other getUpdates/i.test(message)) {
+        app.log.warn(
+          "Telegram polling conflict (409): another getUpdates poller is active; PIOS HTTP server remains available"
+        );
+      } else {
       app.log.warn(
         { err: (err as Error).message },
         "Telegram polling could not start — continuing with HTTP server only"
       );
+      }
     }
-  } else {
+  } else if (!isTelegramConfigured) {
     app.log.warn("TELEGRAM_BOT_TOKEN or TELEGRAM_OWNER_CHAT_ID1 not configured — polling skipped");
   }
 }

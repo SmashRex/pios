@@ -1,5 +1,19 @@
 # PIOS Engineering Handover
 
+## Latest architecture update — 2026-12-28
+
+- Incoming natural-language text is sent through an AI-first structured interpretation stage before the orchestrator. Gemini availability is checked, the structured Zod contract is validated, and the deterministic resolver remains a fallback and backend validation aid.
+- Ordinary conversation now bypasses specialized playbook execution. News, document, reminder, watch, and research workflows retain their registered playbook routing.
+- Playbook architecture is documented in [PLAYBOOKS_AND_CAPABILITIES.md](docs/architecture/PLAYBOOKS_AND_CAPABILITIES.md).
+- Migration `0015_execution_trace_correlation.sql` was applied to the configured `neondb` application database after confirming all six columns and the Telegram correlation index were missing. A live controlled insert/update/delivery test passed and the synthetic row was deleted.
+- The live database has no discovered Drizzle migration history table, so the migration was applied transactionally as additive SQL. Repository migration history reconciliation remains pending rather than being falsified.
+- The failed execution-start persistence issue is now distinguished at runtime: start persistence failures set `durablyRecorded=false`, are emitted with SQLSTATE/detail, and completion/delivery updates do not claim a durable execution record.
+- Telegram startup now prevents duplicate polling starts within the same Node process and classifies 409 getUpdates conflicts as a competing-poller condition; it does not terminate processes or change webhooks.
+- Telegram process inspection found both `npm run dev`/tsx watch and the application child process in the environment. The owner/manual terminal workflow must remain authoritative; no process was killed.
+- Live Telegram owner testing verified greeting, capability introspection, Pidgin AI news, first-story follow-up, scholarship planned-capability rejection, destructive-delete clarification, and reminder create/cancel.
+- Live AI-news routing initially resolved to planned `ai-intelligence` and was corrected to active `news-intelligence` by backend interpretation validation.
+- Gemini live provider failures observed in owner testing included HTTP 503, invalid structured output, timeout, and later free-tier quota exhaustion.
+
 **Latest review:** 2026-12-27
 **Current implementation evidence:** `PIOS_CURRENT_HANDOVER_REPORT.md`
 

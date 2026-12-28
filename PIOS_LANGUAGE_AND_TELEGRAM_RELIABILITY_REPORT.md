@@ -16,7 +16,7 @@ Remaining:
 - The 200-example historical deterministic baseline did not improve; it reproduced 73.0% accuracy, 73.3% macro F1, 72.5% weighted F1, 73.5% playbook selection, 89.5% clarification, and 99.5% contextual-reference accuracy.
 - The initial 40-example Nigerian/Pidgin evaluation is weak at 35.0% deterministic accuracy. This is reported honestly and is not described as production reliability.
 - No live Gemini run or owner-facing Telegram acceptance session was executed in this workspace session.
-- Migration `0015` is additive and was not applied to a live database.
+- Migration `0015` was subsequently applied and verified live in the follow-up engineering pass; see [PIOS_AI_FIRST_ARCHITECTURE_AND_RELIABILITY_REPORT.md](PIOS_AI_FIRST_ARCHITECTURE_AND_RELIABILITY_REPORT.md).
 
 ## 2. Initial findings
 
@@ -127,7 +127,7 @@ Normalization deliberately avoids negation, dates, times, amounts, names, techni
 - Confusion matrix and per-class metrics: [nigerian-language-understanding.v1.json](eval/reports/nigerian-language-understanding.v1.json).
 - This low result is a known evaluation limitation and not evidence of a production-ready Pidgin classifier.
 
-Gemini-assisted evaluation was not executed.
+Gemini-assisted existing fallback evaluation was executed: 20 examples, 90.0% accuracy, 86.8% macro F1, 100.0% playbook selection, 95.0% clarification, 0 mistakes introduced. This result does not verify the new AI-first interpretation contract end-to-end.
 
 ## 8. Telegram acceptance results
 
@@ -163,7 +163,7 @@ Owner-facing checklist:
 
 - Nigerian/Pidgin evaluation accuracy is insufficient and requires independent adversarial expansion rather than rule-tuning against the final split.
 - Gemini-assisted interpretation and full orchestrator live verification remain unperformed.
-- Live migration `0015` is unapplied.
+- Live migration `0015` was applied and queried live; Drizzle migration-history reconciliation remains outstanding.
 - Live Telegram acceptance and real delivery-success evidence remain unperformed.
 - Intermittent PostgreSQL/DNS/network behavior from the existing handover remains a live acceptance blocker.
 - The Telegram credential is still outstanding for owner rotation.

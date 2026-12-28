@@ -4,6 +4,8 @@
 
 ## Current implementation
 
+Natural-language Telegram messages now use an AI-first interpretation stage in `src/ai/language-understanding.ts`. Gemini receives the original text and bounded persisted context, returns a validated interpretation including intent, entities, parameters, context references, communicative purpose, tone, language style, ambiguities, confidence, clarification requirement, and suggested capability/playbook. The existing deterministic resolver remains an explicit fallback and backend validation aid. AI output cannot execute actions directly.
+
 PIOS currently uses Gemini via direct `fetch` in `src/ai/gemini-provider.ts` and requires `GEMINI_API_KEY1`. `src/ai/available-gemini-models.ts` hardcodes four model IDs and numeric RPM/RPD values:
 
 - `gemini-3.5-flash-lite` (routine)

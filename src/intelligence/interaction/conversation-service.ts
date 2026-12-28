@@ -5,7 +5,7 @@ import { explainBriefItem } from "../../brief/explain-brief-item.js";
 import { getBrief } from "../../brief/get-brief.js";
 import type { BriefItemDetails } from "../../brief/load-brief-items.js";
 import { saveBrief } from "../../brief/save-and-reuse-briefs.js";
-import { config, isDatabaseConfigured } from "../../config.js";
+import { config, isDatabaseConfigured, isGeminiConfigured } from "../../config.js";
 import { describeNow } from "../../current-date-and-time.js";
 import {
   deleteStoredDocument,
@@ -75,6 +75,11 @@ import {
   deepInvestigateUrl,
 } from "../acquisition/acquisition-router.js";
 import { LANGUAGE_RESOURCE_VERSION, normalizeLanguage } from "./language-normalizer.js";
+import {
+  interpretLanguageUnderstanding,
+  interpretationToResolvedIntent,
+  LANGUAGE_INTERPRETATION_SCHEMA_VERSION,
+} from "../../ai/language-understanding.js";
 
 export type OutboundMessageContext = {
   contextType: MessageContextType;
@@ -109,6 +114,7 @@ export type ConversationResult = {
 
 export type ConversationDependencies = {
   contextStore: ContextStore;
+  interpretLanguageUnderstanding: typeof interpretLanguageUnderstanding;
   resolveIntent: typeof resolveIntent;
   getBrief: typeof getBrief;
   searchStoredNews: typeof searchStoredNews;
@@ -171,6 +177,7 @@ async function persistStoredNewsList(params: {
 
 const defaultDependencies: ConversationDependencies = {
   contextStore: defaultContextStore,
+  interpretLanguageUnderstanding,
   resolveIntent,
   getBrief,
   searchStoredNews,
@@ -268,8 +275,26 @@ export async function handleConversationMessage(
 
   const stylePrefs: ConversationStylePreferences = ctxRecord?.stylePreferences ?? {};
 
-  // 2. Resolve intent (deterministic first, validated Gemini fallback if needed).
-  const intent = await deps.resolveIntent(normalizedText, {
+  // 2. AI interpretation is the first semantic stage for natural-language messages.
+  // The deterministic resolver remains a safety fallback and backend validation aid.
+  let aiInterpretation: Awaited<ReturnType<typeof interpretLanguageUnderstanding>> = null;
+  if (isGeminiConfigured) {
+    const boundedContext = [
+      ctxRecord?.lastUserMessage ? `Previous user message: ${ctxRecord.lastUserMessage.slice(0, 500)}` : null,
+      ctxRecord?.lastAssistantMessage ? `Previous assistant message: ${ctxRecord.lastAssistantMessage.slice(0, 500)}` : null,
+      ctxRecord?.lastStoryTitle ? `Active story: #${ctxRecord.lastStoryPosition ?? "?"} ${ctxRecord.lastStoryTitle}` : null,
+      repliedMessageContext?.items.length
+        ? `Replied result items: ${repliedMessageContext.items.map((item) => `#${item.position} ${item.title}`).join("; ").slice(0, 1000)}`
+        : null,
+      input.repliedText ? `Replied text: ${input.repliedText.slice(0, 500)}` : null,
+    ].filter(Boolean).join("\n");
+    aiInterpretation = await deps.interpretLanguageUnderstanding({
+      text: originalText,
+      boundedContext,
+    });
+  }
+
+  const deterministicFallback = await deps.resolveIntent(normalizedText, {
     hasRecentBrief: Boolean(ctxRecord?.lastBriefId || repliedBriefId || hasRecentListContext),
     hasActiveStory: Boolean(
       (ctxRecord?.lastStoryPosition && ctxRecord?.lastBriefId) ||
@@ -287,12 +312,21 @@ export async function handleConversationMessage(
     now,
     timeZone,
   });
+  const intent = aiInterpretation
+    ? interpretationToResolvedIntent(
+        aiInterpretation.interpretation,
+        `AI language interpretation ${aiInterpretation.modelId} / prompt ${aiInterpretation.promptVersion}`
+      )
+    : deterministicFallback;
 
   // 3. Clarification required before running any operational workflow.
   if (intent.needsClarification && intent.clarificationQuestion) {
     const clarificationText = formatClarificationQuestion(intent.clarificationQuestion, stylePrefs);
     await deps.contextStore.upsert(input.chatId, {
       lastIntent: intent.intent,
+      lastPlaybookId: null,
+      lastExecutionId: null,
+      lastTopic: null,
       lastUserMessage: originalText,
       lastAssistantMessage: clarificationText,
     });
@@ -338,6 +372,57 @@ export async function handleConversationMessage(
           label: "Unsupported capability disclosed honestly",
           condition: true,
           evidence: `Disclosed unsupported feature: ${capabilityLabel}`,
+        }),
+      ],
+    };
+  }
+
+  // Ordinary conversation is a direct response path, not a specialized playbook.
+  if (intent.intent === "GENERAL_CONVERSATION") {
+    let reply: string;
+    try {
+      const system = await deps.loadPrompt("core-agent", {}, "system");
+      const task = await deps.loadPrompt("answer-chat-message", {
+        current_time: describeNow(now),
+        message: originalText.slice(0, 2000),
+        replied_text: [
+          ctxRecord?.lastUserMessage ? `Previous user message: ${ctxRecord.lastUserMessage.slice(0, 300)}` : null,
+          ctxRecord?.lastAssistantMessage ? `Previous assistant message: ${ctxRecord.lastAssistantMessage.slice(0, 500)}` : null,
+          input.repliedText ? `Replied-to message: ${input.repliedText.slice(0, 500)}` : null,
+        ].filter(Boolean).join("\n") || "none",
+      });
+      const answer = await deps.askAi({
+        tier: "routine",
+        task: "conversation",
+        prompt: task.text,
+        systemInstruction: `${system.text}\n\nRespond naturally and concisely. This message does not require a specialized playbook or external action. PIOS polls RSS/Atom feeds only when they are already registered and enabled in owner/operator-managed news_sources; there is no feed-registration command in Telegram and no OPML importer. Document uploads support TXT, text-based PDF, or DOCX for document search and are not for feed monitoring or source registration.`,
+      });
+      reply = applyStylePreferencesToText(answer.text.slice(0, 3800), stylePrefs);
+    } catch {
+      reply = applyStylePreferencesToText(
+        "Hello. How can I help you?",
+        stylePrefs
+      );
+    }
+    await deps.contextStore.upsert(input.chatId, {
+      lastIntent: intent.intent,
+      lastPlaybookId: null,
+      lastExecutionId: null,
+      lastUserMessage: originalText,
+      lastAssistantMessage: reply,
+    });
+    return {
+      text: reply,
+      intent,
+      playbookId: null,
+      playbookStatus: "general_conversation",
+      execution: null,
+      qualityChecks: [
+        evaluateCheck({
+          id: "no_specialized_playbook",
+          label: "Ordinary conversation bypassed specialized workflow",
+          condition: true,
+          evidence: "GENERAL_CONVERSATION used direct conversational response generation",
         }),
       ],
     };
@@ -1275,7 +1360,6 @@ export async function handleConversationMessage(
         break;
       }
 
-      case "GENERAL_CONVERSATION":
       default: {
         capabilitiesInvoked.push("askAi");
         const styleGuidanceLines = [

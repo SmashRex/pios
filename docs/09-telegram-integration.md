@@ -9,6 +9,7 @@
 3. Calls `saveIncoming`; unique DB constraints (`update_id`, `(chat_id, message_id)`) suppress duplicate updates cleanly before handlers execute.
 4. Routes explicit slash commands (`/start`, `/brief`, `/watch`, `/docsearch`, `/docdelete`, `/remind`) and opt-in document uploads BEFORE the natural-language orchestrator.
 5. Delegates all other incoming text & replies to `handleTextMessage()` -> `handleConversationMessage()`.
+6. Natural-language text is first interpreted into a Zod-valid Gemini structured interpretation. Original text is preserved; uncertain/ambiguous interpretations require clarification.
 
 ## Conversational context & delivery telemetry
 

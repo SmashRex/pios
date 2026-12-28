@@ -41,7 +41,7 @@ export async function handleTextMessage(
   const result = await deps.handleConversationMessage({
     chatId: ctx.chat.id,
     messageId: message.message_id,
-    updateId: ctx.update.update_id,
+    updateId: ctx.update?.update_id ?? null,
     text: message.text,
     repliedToMessageId: repliedToId,
     repliedEntity: found?.entity ?? null,
@@ -50,7 +50,7 @@ export async function handleTextMessage(
   });
 
   console.log(
-    `[orchestrator] update=${ctx.update.update_id} chat=${ctx.chat.id} message=${message.message_id} intent=${result.intent.intent} (${result.intent.source}) playbook=${result.playbookId ?? "none"}:${result.playbookStatus} execution=${result.execution?.status ?? "none"}`
+    `[orchestrator] update=${ctx.update?.update_id ?? "unknown"} chat=${ctx.chat.id} message=${message.message_id} intent=${result.intent.intent} (${result.intent.source}) playbook=${result.playbookId ?? "none"}:${result.playbookStatus} execution=${result.execution?.status ?? "none"}`
   );
 
   let sent: Awaited<ReturnType<typeof replyAndStore>> | undefined;

@@ -47,6 +47,17 @@ await test("relative reminder & Africa/Lagos wall-time parsing", () => {
   assert.equal(tomorrow.ambiguous, false);
   // 09:00 WAT (UTC+1) = 08:00Z
   assert.equal(tomorrow.dueAt?.toISOString(), "2026-12-27T08:00:00.000Z");
+
+  const createFor = parseReminderRequest(
+    "Create a reminder for tomorrow at 10:30 to run PIOS live acceptance probe",
+    {
+      now,
+      defaultTimeZone: "Africa/Lagos",
+    }
+  );
+  assert.equal(createFor.ambiguous, false);
+  assert.equal(createFor.title, "run PIOS live acceptance probe");
+  assert.equal(createFor.dueAt?.toISOString(), "2026-12-27T09:30:00.000Z");
 });
 
 await test("DST wall-clock preservation in America/New_York across spring-forward", () => {
