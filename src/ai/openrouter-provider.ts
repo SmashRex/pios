@@ -1,4 +1,5 @@
 import { config } from "../config.js";
+import { redactSensitiveText } from "../security/redact-error.js";
 import {
   ModelAuthError,
   ModelQuotaExhaustedError,
@@ -67,13 +68,10 @@ function isTimeoutError(err: unknown): boolean {
 }
 
 function sanitize(message: string, apiKey: string): string {
-  let clean = message
-    .replace(/sk-or-[0-9A-Za-z._-]+/g, "[REDACTED]")
-    .replace(/Bearer\s+[0-9A-Za-z._-]+/gi, "Bearer [REDACTED]");
-  if (apiKey) {
-    clean = clean.split(apiKey).join("[REDACTED]");
-  }
-  return clean;
+  return redactSensitiveText(message, {
+    maxLength: 500,
+    knownSecrets: apiKey ? [apiKey] : undefined,
+  });
 }
 
 function parseOpenRouterRetryMs(headers: Headers | undefined, nowMs = Date.now()): number | null {

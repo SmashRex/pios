@@ -3,6 +3,7 @@ import { db } from "../db/client.js";
 import { telegramMessages } from "../db/schema.js";
 import { isOverlapped } from "./track-overlapping-messages.js";
 import { toTelegramHtml } from "../intelligence/interaction/response-formatter.js";
+import { redactSensitiveText } from "../security/redact-error.js";
 
 export class TelegramDeliveryError extends Error {
   constructor(message: string) {
@@ -73,7 +74,7 @@ export async function replyAndStore(
       }
     }
   } catch (err) {
-    throw new TelegramDeliveryError(err instanceof Error ? err.message : "Telegram send failed");
+    throw new TelegramDeliveryError(redactSensitiveText(err));
   }
 
   try {
@@ -88,7 +89,7 @@ export async function replyAndStore(
       })
       .onConflictDoNothing();
   } catch (err) {
-    console.warn("[telegram] outgoing message delivered but persistence failed:", (err as Error).message);
+    console.warn("[telegram] outgoing message delivered but persistence failed:", redactSensitiveText(err));
   }
 
   return sent;

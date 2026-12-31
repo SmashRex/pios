@@ -1,3 +1,5 @@
+import { redactSensitiveText } from "../security/redact-error.js";
+
 export type ResendEmailOptions = {
   apiKey: string;
   from: string;
@@ -35,19 +37,19 @@ function isRetryableStatus(status: number): boolean {
   return status === 429 || (status >= 500 && status <= 599);
 }
 
-function sanitizeProviderErrorBody(rawBody: string, status: number): string {
+function sanitizeProviderErrorBody(rawBody: string, status: number, apiKey: string): string {
   const trimmed = rawBody.trim();
   if (!trimmed) return `Email provider returned HTTP ${status}`;
   try {
     const parsed = JSON.parse(trimmed) as { message?: string; name?: string; error?: string };
     const msg = parsed.message ?? parsed.error ?? parsed.name;
     if (typeof msg === "string" && msg.trim()) {
-      return `HTTP ${status}: ${msg.trim().slice(0, 220)}`;
+      return `HTTP ${status}: ${redactSensitiveText(msg, { knownSecrets: [apiKey], maxLength: 220 })}`;
     }
   } catch {
     // Plain-text error response
   }
-  return `HTTP ${status}: ${trimmed.replace(/\s+/g, " ").slice(0, 220)}`;
+  return `HTTP ${status}: ${redactSensitiveText(trimmed, { knownSecrets: [apiKey], maxLength: 220 })}`;
 }
 
 export async function sendResendEmail(options: ResendEmailOptions): Promise<ResendSendResult> {
@@ -95,7 +97,7 @@ export async function sendResendEmail(options: ResendEmailOptions): Promise<Rese
 
       const retryable = isRetryableStatus(response.status);
       const err = new ResendError(
-        sanitizeProviderErrorBody(rawBody, response.status),
+        sanitizeProviderErrorBody(rawBody, response.status, options.apiKey),
         response.status,
         retryable,
         attempt
@@ -107,7 +109,10 @@ export async function sendResendEmail(options: ResendEmailOptions): Promise<Rese
         if (!error.retryable || attempt > maxRetries) throw error;
         lastError = error;
       } else {
-        const message = error instanceof Error ? error.message.slice(0, 200) : "network error";
+        const message =
+          error instanceof Error
+            ? redactSensitiveText(error, { knownSecrets: [options.apiKey], maxLength: 200 })
+            : "network error";
         const err = new ResendError(`Email request failed: ${message}`, null, true, attempt);
         lastError = err;
         if (attempt > maxRetries) throw err;

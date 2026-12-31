@@ -2,6 +2,7 @@ import { eq, sql, desc } from "drizzle-orm";
 import { isDatabaseConfigured } from "../config.js";
 import { db } from "../db/client.js";
 import { aiRequestUsage } from "../db/schema.js";
+import { redactErrorSummary, redactSensitiveText } from "../security/redact-error.js";
 import { currentQuotaDay } from "./available-gemini-models.js";
 import type {
   AiAttemptStatus,
@@ -50,15 +51,6 @@ export function getRecentMemoryUsage(limit = 50): AiUsageEntry[] {
   return recentMemoryEntries.slice(0, Math.max(1, Math.min(200, limit)));
 }
 
-function redactErrorSummary(summary: string | null | undefined): string | null {
-  if (!summary) return null;
-  return summary
-    .replace(/AIza[0-9A-Za-z_-]{10,}/g, "[REDACTED]")
-    .replace(/sk-or-[0-9A-Za-z._-]+/g, "[REDACTED]")
-    .replace(/Bearer\s+[0-9A-Za-z._-]+/gi, "Bearer [REDACTED]")
-    .slice(0, 300);
-}
-
 /**
  * Records a single AI provider attempt in memory and (when DATABASE_URL is configured)
  * in the persistent `ai_request_usage` ledger. Never stores prompt text or secrets.
@@ -104,7 +96,7 @@ export async function recordAiUsageEntry(entry: AiUsageEntry): Promise<void> {
     });
   } catch (err) {
     // Telemetry must never break an otherwise valid user request.
-    console.warn("[ai-usage] could not persist ai_request_usage:", (err as Error).message);
+    console.warn("[ai-usage] could not persist ai_request_usage:", redactSensitiveText(err));
   }
 }
 

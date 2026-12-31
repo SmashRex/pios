@@ -14,6 +14,48 @@ import {
 import { getSharedQuotaPoolSummary } from "./ai/gemini-keys.js";
 import { db } from "./db/client.js";
 import { registerPlaygroundRoutes } from "./playground/playground-routes.js";
+import { redactSensitiveText } from "./security/redact-error.js";
+
+export type WebhookStartupCheck = {
+  mode: "polling" | "webhook";
+  enabled: boolean;
+  warning: string | null;
+};
+
+export function evaluateWebhookStartupConfig(params: {
+  telegramMode: "polling" | "webhook";
+  telegramConfigured: boolean;
+  webhookSecret: string;
+}): WebhookStartupCheck {
+  if (params.telegramMode !== "webhook") {
+    return { mode: params.telegramMode, enabled: false, warning: null };
+  }
+  if (!params.telegramConfigured && !params.webhookSecret) {
+    return {
+      mode: "webhook",
+      enabled: false,
+      warning:
+        "TELEGRAM_MODE is 'webhook' but TELEGRAM_BOT_TOKEN/TELEGRAM_OWNER_CHAT_ID1 and TELEGRAM_WEBHOOK_SECRET are not configured; /webhooks/telegram will not be registered",
+    };
+  }
+  if (!params.webhookSecret) {
+    return {
+      mode: "webhook",
+      enabled: false,
+      warning:
+        "TELEGRAM_MODE is 'webhook' but TELEGRAM_WEBHOOK_SECRET is missing or shorter than 16 characters; /webhooks/telegram will not be registered (fail-closed)",
+    };
+  }
+  if (!params.telegramConfigured) {
+    return {
+      mode: "webhook",
+      enabled: false,
+      warning:
+        "TELEGRAM_MODE is 'webhook' but TELEGRAM_BOT_TOKEN or TELEGRAM_OWNER_CHAT_ID1 is not configured; /webhooks/telegram will not be registered",
+    };
+  }
+  return { mode: "webhook", enabled: true, warning: null };
+}
 
 export function buildServer(bot: Bot) {
   const app = Fastify({
@@ -62,7 +104,10 @@ export function buildServer(bot: Bot) {
       };
     } catch (err) {
       const cause = (err as { cause?: { code?: string; message?: string } }).cause;
-      request.log.error({ code: cause?.code, cause: cause?.message }, "db health check failed");
+      request.log.error(
+        { code: cause?.code, cause: redactSensitiveText(cause?.message ?? err) },
+        "db health check failed"
+      );
       return reply.code(500).send({
         status: "error",
         message: "Database health check failed",
@@ -70,8 +115,17 @@ export function buildServer(bot: Bot) {
     }
   });
 
-   // Telegram delivers updates here in production.
-  if (config.TELEGRAM_MODE === "webhook" && isTelegramConfigured && config.TELEGRAM_WEBHOOK_SECRET) {
+  // Telegram delivers updates here in production.
+  const webhookCheck = evaluateWebhookStartupConfig({
+    telegramMode: config.TELEGRAM_MODE,
+    telegramConfigured: isTelegramConfigured,
+    webhookSecret: config.TELEGRAM_WEBHOOK_SECRET,
+  });
+  if (webhookCheck.warning) {
+    app.log.warn(webhookCheck.warning);
+    console.warn(`[server] ${webhookCheck.warning}`);
+  }
+  if (webhookCheck.enabled) {
     app.post(
       "/webhooks/telegram",
       webhookCallback(bot, "fastify", {

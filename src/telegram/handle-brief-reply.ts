@@ -13,6 +13,7 @@ import {
   formatStoryLinkResponse,
 } from "../intelligence/interaction/response-formatter.js";
 import { replyAndStore } from "./store.js";
+import { redactSensitiveText } from "../security/redact-error.js";
 
 const FOLLOW_UP_RE =
   /\b(talk\s+more|tell\s+me\s+more|explain\s+(?:this|that|it|further)|continue|go\s+deeper|elaborate|more\s+about\s+(?:this|that|it))\b/i;
@@ -108,7 +109,7 @@ export async function handleBriefReply(ctx: Context, briefId: string, text: stri
     if (e instanceof AllModelsUnavailableError) {
       await replyAndStore(ctx, "My AI models are busy or unavailable right now. Please try again in a few minutes.");
     } else {
-      console.error("[brief reply] failed:", (e as Error).message);
+      console.error("[brief reply] failed:", redactSensitiveText(e));
       await replyAndStore(ctx, "Something went wrong on my side, and I've logged it.");
     }
   }

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { AllModelsUnavailableError, askAiWithFallback } from "../../ai/ask-ai-with-fallback.js";
 import type { BriefCategory } from "../../brief/brief-categories.js";
 import { config } from "../../config.js";
+import { redactSensitiveText } from "../../security/redact-error.js";
 import {
   INTENT_IDS,
   resolvedIntentSchema,
@@ -294,7 +295,7 @@ const TRAILING_STANDALONE_NEGATION_RE =
   /(?:[,;:\u2013\u2014-]|\s)\s*(?:really\s+|actually\s+|just\s+)?(?:not|never)(?:\s+(?:really|actually|please|anymore|now|yet))?[!.?\s]*$/i;
 
 const EXPLANATORY_OPERATIONAL_RE =
-  /(?:^(?:how\s+(?:do|can|could|would|should)\s+(?:i|we|you)\s+(?:delete|cancel|remove|clear|stop|unsubscribe\s+from)\b|(?:(?:can|could)\s+you\s+(?:tell\s+me|explain)\s+|please\s+(?:tell\s+me|explain)\s+)?what\s+(?:happens|would\s+happen|might\s+happen|could\s+happen|will\s+happen)\s+(?:when|if)\s+(?:(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)|(?:the\s+|my\s+|a\s+|an\s+|this\s+|that\s+)?(?:reminder|document|file|pdf|docx|watch|topic\s+watch)(?:\s+(?:#|no\.?|number)?\s*\d{1,2}|\s+[0-9a-f-]{36})?\s+(?:were|was|is|gets?|got)\s+(?:delet(?:ed)|cancel(?:l?ed)?|remov(?:ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:ed)))\b|what\s+if\s+(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)\b|(?:suppose|assuming|assume|imagine|let'?s\s+say)\s+(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)\b|(?:(?:can|could)\s+you\s+(?:tell\s+me|explain)\s+|please\s+(?:tell\s+me|explain)\s+)?if\s+(?:(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)|(?:the\s+|my\s+|a\s+|an\s+|this\s+|that\s+)?(?:reminder|document|file|pdf|docx|watch|topic\s+watch)(?:\s+(?:#|no\.?|number)?\s*\d{1,2}|\s+[0-9a-f-]{36})?\s+(?:were|was|is|gets?|got)\s+(?:delet(?:ed)|cancel(?:l?ed)?|remov(?:ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:ed)))\b[^.!]*?(?:,\s*|\s+)(?:what|would|will|could|can|might|does|do|is|are)\b|(?:would|will|could|does|do|can|might|should)\s+(?:deleting|cancelling|canceling|removing|clearing|stopping|unsubscribing|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal|deletion|cancellation|removal)\b|(?:would|could|can|will|is)\s+it\s+(?:be\s+)?possible\s+to\s+(?:restore|recover|undo|reverse|retrieve|get\s+back)\b|(?:could|can|would|will|might|may)\s+(?:the\s+|my\s+|a\s+|an\s+|this\s+|that\s+)?(?:reminder|document|file|pdf|docx|watch|topic\s+watch)(?:\s+(?:#|no\.?|number)?\s*\d{1,2}|\s+[0-9a-f-]{36})?\s+be\s+(?:cancel(?:l?ed)?|delet(?:ed)|remov(?:ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:ed)|restor(?:ed)|recover(?:ed)|undone|revers(?:ed))\b|what\s+does\s+(?:canceling|cancelling|deleting|removing|deletion|cancellation|removal|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal)\b.*?\b(?:do|mean|involve|entail|affect|change)\b|(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:explain|tell\s+me)\s+(?:how\s+(?:to\s+)?(?:delete|cancel|remove|deleting|canceling|cancelling|removing|deletion|cancellation|removal|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal)\b|what\s+(?:happens|would\s+happen|might\s+happen|could\s+happen|will\s+happen)\s+(?:when|if)\s+(?:(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)|(?:the\s+|my\s+|a\s+|an\s+|this\s+|that\s+)?(?:reminder|document|file|pdf|docx|watch|topic\s+watch)(?:\s+(?:#|no\.?|number)?\s*\d{1,2}|\s+[0-9a-f-]{36})?\s+(?:were|was|is|gets?|got)\s+(?:delet(?:ed)|cancel(?:l?ed)?|remov(?:ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:ed)))\b|what\s+(?:deleting|canceling|cancelling|removing|deletion|cancellation|removal|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal)\b)|(?:i\s+am|i'?m|we\s+are|we'?re)\s+(?:(?:only|just|merely|still)\s+)?(?:(?:asking|wondering|curious|checking|inquiring)\s+(?:what|how|why|whether|if)\b|(?:considering|thinking\s+(?:of|about)|contemplating|debating|weighing)\s+(?:deleting|canceling|cancelling|removing|clearing|stopping|unsubscribing)\b)|(?:i|we)\s+(?:(?:only|just|merely)\s+)?(?:asked|wondered|was\s+wondering|were\s+wondering|inquired)\s+(?:whether|if|how|what)\b|i\s+(?:want|would\s+like)\s+to\s+(?:understand|know|learn)\s+(?:how\s+)?(?:deleting|canceling|cancelling|removing|deletion|cancellation|removal|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal|to\s+(?:delete|cancel|remove))\b|how\s+(?:does|do)\s+(?:(?:document|file|reminder|topic[- ]?watch)\s+)?(?:deletion|cancellation|removal|deleting|canceling|cancelling|removing)(?:\s+(?:a|an|my)\s+(?:document|reminder|(?:topic\s+)?watch))?\s+work\b|(?:can|could|would|will|is)\b[^.!]*?\b(?:be\s+(?:recovered|restored|undone|reversed)|recoverable|reversible)\b[^.!]*?\bif\s+(?:i|we|you|someone|a\s+user)\s+(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?)\b))/i;
+  /(?:^(?:how\s+(?:do|can|could|would|should)\s+(?:i|we|you)\s+(?:delete|cancel|remove|clear|stop|unsubscribe\s+from)\b|(?:(?:can|could)\s+you\s+(?:tell\s+me|explain)\s+|please\s+(?:tell\s+me|explain)\s+)?what\s+(?:happens|would\s+happen|might\s+happen|could\s+happen|will\s+happen)\s+(?:when|if)\s+(?:(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)|(?:the\s+|my\s+|a\s+|an\s+|this\s+|that\s+)?(?:reminder|document|file|pdf|docx|watch|topic\s+watch)(?:\s+(?:#|no\.?|number)?\s*\d{1,2}|\s+[0-9a-f-]{36})?\s+(?:were|was|is|gets?|got)\s+(?:delet(?:ed)|cancel(?:l?ed)?|remov(?:ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:ed)))\b|what\s+if\s+(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)\b|(?:suppose|assuming|assume|imagine|let'?s\s+say)\s+(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)\b|(?:(?:can|could)\s+you\s+(?:tell\s+me|explain)\s+|please\s+(?:tell\s+me|explain)\s+)?if\s+(?:(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)|(?:the\s+|my\s+|a\s+|an\s+|this\s+|that\s+)?(?:reminder|document|file|pdf|docx|watch|topic\s+watch)(?:\s+(?:#|no\.?|number)?\s*\d{1,2}|\s+[0-9a-f-]{36})?\s+(?:were|was|is|gets?|got)\s+(?:delet(?:ed)|cancel(?:l?ed)?|remov(?:ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:ed)))\b[^.!]*?(?:,\s*|\s+)(?:what|would|will|could|can|might|does|do|is|are)\b|(?:would|will|could|does|do|can|might|should)\s+(?:deleting|cancelling|canceling|removing|clearing|stopping|unsubscribing|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal|deletion|cancellation|removal)\b|(?:would|could|can|will|is)\s+it\s+(?:be\s+)?possible\s+to\s+(?:restore|recover|undo|reverse|retrieve|get\s+back)\b|(?:could|can|would|will|might|may)\s+(?:the\s+|my\s+|a\s+|an\s+|this\s+|that\s+)?(?:reminder|document|file|pdf|docx|watch|topic\s+watch)(?:\s+(?:#|no\.?|number)?\s*\d{1,2}|\s+[0-9a-f-]{36})?\s+be\s+(?:cancel(?:l?ed)?|delet(?:ed)|remov(?:ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:ed)|restor(?:ed)|recover(?:ed)|undone|revers(?:ed))\b|what\s+does\s+(?:canceling|cancelling|deleting|removing|deletion|cancellation|removal|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal)\b.*?\b(?:do|mean|involve|entail|affect|change)\b|(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:explain|tell\s+me|show\s+me|walk\s+me\s+through|demonstrate)\s+(?:how\s+(?:to\s+)?(?:(?:the\s+)?(?:delete|deletion|cancel|cancellation|remove|removal)\s+(?:operation|feature|command|flow|process)\s+works?\b|(?:delete|cancel|remove|deleting|canceling|cancelling|removing|deletion|cancellation|removal|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal)\b)|what\s+(?:happens|would\s+happen|might\s+happen|could\s+happen|will\s+happen)\s+(?:when|if)\s+(?:(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)|(?:the\s+|my\s+|a\s+|an\s+|this\s+|that\s+)?(?:reminder|document|file|pdf|docx|watch|topic\s+watch)(?:\s+(?:#|no\.?|number)?\s*\d{1,2}|\s+[0-9a-f-]{36})?\s+(?:were|was|is|gets?|got)\s+(?:delet(?:ed)|cancel(?:l?ed)?|remov(?:ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:ed)))\b|what\s+(?:deleting|canceling|cancelling|removing|deletion|cancellation|removal|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal)\b)|(?:i\s+am|i'?m|we\s+are|we'?re)\s+(?:(?:only|just|merely|still)\s+)?(?:(?:asking|wondering|curious|checking|inquiring)\s+(?:what|how|why|whether|if)\b|(?:considering|thinking\s+(?:of|about)|contemplating|debating|weighing)\s+(?:deleting|canceling|cancelling|removing|clearing|stopping|unsubscribing)\b)|(?:i|we)\s+(?:(?:only|just|merely)\s+)?(?:asked|wondered|was\s+wondering|were\s+wondering|inquired)\s+(?:whether|if|how|what)\b|i\s+(?:want|would\s+like)\s+to\s+(?:understand|know|learn)\s+(?:how\s+)?(?:deleting|canceling|cancelling|removing|deletion|cancellation|removal|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal|(?:the\s+)?(?:delete|cancel|remove)\s+(?:operation|feature|command|flow|process)|to\s+(?:delete|cancel|remove))\b|how\s+(?:does|do)\s+(?:(?:the\s+)?(?:delete|deletion|cancel|cancellation|remove|removal)\s+(?:operation|feature|command|flow|process)|(?:(?:document|file|reminder|topic[- ]?watch)\s+)?(?:deletion|cancellation|removal|deleting|canceling|cancelling|removing)(?:\s+(?:a|an|my)\s+(?:document|reminder|(?:topic\s+)?watch))?)\s+work\b|(?:can|could|would|will|is)\b[^.!]*?\b(?:be\s+(?:recovered|restored|undone|reversed)|recoverable|reversible)\b[^.!]*?\bif\s+(?:i|we|you|someone|a\s+user)\s+(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?)\b))/i;
 
 const SECONDARY_IMPERATIVE_AFTER_EXPLAIN_RE =
   /(?:[,;.?!]\s*(?:(?:and|but|then|so|also|now|please|just|actually|only)\s+)+|\b(?:and|but|then)\s+(?:(?:now|also|please|just|actually|only)\s+)+)(?:cancel|delete|remove|stop|clear|unsubscribe)\b/i;
@@ -385,6 +386,74 @@ function formatExcludedLabel(positions: number[]): string {
   return `reminders ${head}, and #${positions[positions.length - 1]}`;
 }
 
+const EXPLANATORY_QUESTION_CUE_RE =
+  /[?]\s*$|\b(?:what\s+(?:happens|would\s+happen|might\s+happen|could\s+happen|will\s+happen|if|does)|how\s+(?:do|can|could|would|should|does)|explain|tell\s+me|would\s+it\s+be\s+possible|could\s+(?:the|a|an|my|this|that)?\s*(?:reminder|document|file|pdf|docx|watch|topic\s+watch)\b.*\bbe\b)\b/i;
+
+const DELIBERATION_PHRASE_RE =
+  /\b(?:i\s+am|i'?m|we\s+are|we'?re)\s+(?:(?:only|just|merely|still)\s+)?(?:considering|thinking\s+(?:of|about)|contemplating|debating|weighing)\s+(?:deleting|canceling|cancelling|removing|clearing|stopping|unsubscribing)\b/i;
+
+const HEDGED_DESTRUCTIVE_RE =
+  new RegExp(
+    [
+      // Modal hesitation: "I might delete...", "I may cancel...", "we could remove..."
+      String.raw`\b(?:i|we)\s+(?:might|may|could)\s+(?:(?:just|possibly|potentially|probably|really|actually|want\s+to|need\s+to|decide\s+to|have\s+to|end\s+up)\s+)*(?:delet(?:e|ing)|cancel(?:l?ing)?|remov(?:e|ing)|clear(?:ing)?|stop(?:ping)?|unsubscrib(?:e|ing))\b`,
+      String.raw`\byou\s+(?:might|may)\s+(?:want\s+to\s+|need\s+to\s+|have\s+to\s+)?(?:delet(?:e|ing)|cancel(?:l?ing)?|remov(?:e|ing)|clear(?:ing)?|stop(?:ping)?|unsubscrib(?:e|ing))\b`,
+      // Conditional/retractable qualifiers: "Cancel the reminder unless I change my mind"
+      String.raw`\bunless\s+(?:i|we)\s+(?:change\s+(?:my|our)\s+mind|decide\s+otherwise|say\s+otherwise|tell\s+you\s+otherwise|stop\s+you)\b`,
+      // Adverbial hedging: "Perhaps I should delete it", "Maybe I'll cancel..."
+      String.raw`\b(?:maybe|perhaps|possibly|probably|conceivably|potentially)\b[^.?!]*(?:\b(?:i|we|you)\b|\b(?:should|shall|ought|will|'ll|would|might|may|could)\b)[^.?!]*\b(?:delet(?:e|ing)|cancel(?:l?ing)?|remov(?:e|ing)|clear(?:ing)?|stop(?:ping)?|unsubscrib(?:e|ing))\b`,
+      // Self-deliberation & advice-seeking questions: "Should I delete document ...?", "Do you think I should delete...?"
+      String.raw`\b(?:should|shall|ought)\s+(?:i|we)\s+(?:(?:really|actually|just)\s+)?(?:to\s+)?(?:delet(?:e|ing)|cancel(?:l?ing)?|remov(?:e|ing)|clear(?:ing)?|stop(?:ping)?|unsubscrib(?:e|ing))\b`,
+      String.raw`\b(?:do\s+you\s+think|would\s+you\s+(?:recommend|suggest|advise)|what\s+do\s+you\s+think(?:\s+about)?)\b[^.?!]*\b(?:delet(?:e|ing)|cancel(?:l?ing)?|remov(?:e|ing)|clear(?:ing)?|stop(?:ping)?|unsubscrib(?:e|ing))\b`,
+      // Undecided deliberation: "I am thinking about removing...", "I thought about deleting...", "...have not decided"
+      String.raw`\b(?:i\s+am|i'?m|we\s+are|we'?re)\s+(?:(?:still|just|only|merely)\s+)?(?:thinking\s+(?:of|about)|considering|contemplating|debating|weighing|mulling\s+over|undecided\s+(?:about|on|whether))\b[^.?!]*\b(?:delet(?:e|ing)|cancel(?:l?ing)?|remov(?:e|ing)|clear(?:ing)?|stop(?:ping)?|unsubscrib(?:e|ing))\b`,
+      String.raw`\b(?:i|we)\s+(?:thought|was\s+thinking|were\s+thinking|have\s+been\s+thinking|wonder(?:ed|ing)?)\s+(?:about|of|if|whether)\b[^.?!]*\b(?:delet(?:e|ing)|cancel(?:l?ing)?|remov(?:e|ing)|clear(?:ing)?|stop(?:ping)?|unsubscrib(?:e|ing))\b`,
+      String.raw`\b(?:someone|somebody|they|he|she|a\s+friend)\s+(?:told|asked|advised|suggested|said)\s+(?:me|us|that)?\b[^.?!]*\b(?:should|might|could|ought|need|want|try)\b[^.?!]*\b(?:delet(?:e|ing)|cancel(?:l?ing)?|remov(?:e|ing)|clear(?:ing)?|stop(?:ping)?|unsubscrib(?:e|ing))\b`,
+      String.raw`\b(?:have\s+not|haven'?t|not\s+yet)\s+decided\b[^.?!]*|\bnot\s+sure\s+(?:yet|if|whether)\b`,
+    ].join("|"),
+    "i"
+  );
+
+const REPORTED_PAST_DESTRUCTIVE_RE =
+  new RegExp(
+    [
+      String.raw`\b(?:i|we|someone|they|he|she)\s+(?:accidentally|mistakenly|inadvertently|already|previously|earlier|yesterday)\s+(?:deleted|removed|cancelled|canceled|cleared|stopped)\b`,
+      String.raw`\b(?:i|we)\s+(?:deleted|removed|cancelled|canceled|cleared)\b[^.?!]*\b(?:yesterday|last\s+(?:week|month|night)|earlier|ago|by\s+(?:accident|mistake)|the\s+wrong\b|on\s+accident)\b`,
+    ].join("|"),
+    "i"
+  );
+
+const ONGOING_INDECISION_RE =
+  /\b(?:have\s+not|haven'?t|not\s+yet)\s+decided\b|\bnot\s+(?:sure|certain)\s+(?:yet|if|whether|about)\b|\b(?:unsure|uncertain|undecided)\b/i;
+
+const DECISIVE_OVERRIDE_SENTENCE_RE =
+  /^(?:actually|ok(?:ay)?,?\s*actually|no,?\s*actually|on\s+second\s+thought|never\s*mind,?\s*actually|scratch\s+that,?\s*actually|i'?ve\s+decided(?:\s+to)?)\b[^.?!]*\b(?:delete|cancel|remove|stop|clear|unsubscribe)\b/i;
+
+function hasDecisiveOverrideAfterHedge(trimmed: string): boolean {
+  if (ONGOING_INDECISION_RE.test(trimmed)) return false;
+  const sentences = trimmed
+    .split(/(?<=[.!?])\s+|\s*;\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (sentences.length < 2) return false;
+  const lastSentence = sentences[sentences.length - 1]!;
+  if (/[?]\s*$/.test(lastSentence)) return false;
+  if (!DECISIVE_OVERRIDE_SENTENCE_RE.test(lastSentence)) return false;
+  if (ACTION_NEGATION_RE.test(lastSentence) || TRAILING_STANDALONE_NEGATION_RE.test(lastSentence)) {
+    return false;
+  }
+  const prior = sentences.slice(0, -1).join(" ");
+  if (ACTION_NEGATION_RE.test(prior) || REPORTED_PAST_DESTRUCTIVE_RE.test(prior)) {
+    return false;
+  }
+  if (countDistinctDestructiveActionFamilies(trimmed) >= 2) {
+    return false;
+  }
+  const uuids = extractAllUuids(trimmed);
+  const reminderPositions = extractAllReminderPositions(trimmed);
+  return uuids.length === 1 || reminderPositions.length === 1;
+}
+
 /**
  * Distinguishes explanatory how-to questions about operational/destructive actions
  * from actual commands to execute those actions.
@@ -400,7 +469,15 @@ export function isExplanatoryOperationalQuestion(text: string): boolean {
     if (UUID_RE.test(trimmed) || SECONDARY_IMPERATIVE_AFTER_EXPLAIN_RE.test(trimmed)) {
       return false;
     }
-    if (EXPLANATORY_OPERATIONAL_RE.test(trimmed)) return true;
+    if (EXPLANATORY_OPERATIONAL_RE.test(trimmed)) {
+      // Bare deliberation statements without a question/what-happens cue (e.g.
+      // "I am considering cancelling reminder 1.") are hedged intentions that
+      // should clarify rather than trigger a how-to tutorial.
+      if (DELIBERATION_PHRASE_RE.test(trimmed) && !EXPLANATORY_QUESTION_CUE_RE.test(trimmed)) {
+        continue;
+      }
+      return true;
+    }
   }
   return false;
 }
@@ -446,7 +523,7 @@ export function describeOperationalHowTo(text: string): string {
  * - pure negated/rejected instructions (`negated`),
  * - explanatory how-to questions (`explanatory`),
  * - single unambiguous target with an explicit exclusion (`scoped_exclusion`),
- * - contradictory/plural/ambiguous mixed scope (`mixed_ambiguous`).
+ * - contradictory/plural/hedged/reported-past/ambiguous scope (`mixed_ambiguous`).
  */
 function analyzeOperationalSafetySingle(trimmed: string): OperationalSafetyAnalysis {
   const lower = trimmed.toLowerCase();
@@ -470,6 +547,24 @@ function analyzeOperationalSafetySingle(trimmed: string): OperationalSafetyAnaly
       reason: "Message mixes an explanatory question with an operational command; refusing to execute without clarification",
       clarificationQuestion:
         "That message mixes a how-to question with an action request. Please ask the question on its own, or state the single exact action and target you want.",
+    };
+  }
+
+  if (REPORTED_PAST_DESTRUCTIVE_RE.test(trimmed)) {
+    return {
+      kind: "mixed_ambiguous",
+      reason: "Message reports a past destructive action rather than commanding one; no action authorized",
+      clarificationQuestion:
+        "It sounds like you're referring to something that already happened rather than asking me to delete or cancel anything now. No action was taken — tell me if you need help finding an item.",
+    };
+  }
+
+  if (HEDGED_DESTRUCTIVE_RE.test(trimmed) && !hasDecisiveOverrideAfterHedge(trimmed)) {
+    return {
+      kind: "mixed_ambiguous",
+      reason: "Hedged or undecided destructive reference; refusing to proceed without an explicit instruction",
+      clarificationQuestion:
+        "It sounds like you haven't decided on a destructive action yet. No action or confirmation was started — send an explicit command naming the exact item only if you decide you want to proceed.",
     };
   }
 
@@ -1858,7 +1953,7 @@ export async function resolveIntent(
     }
   } catch (err) {
     if (!(err instanceof AllModelsUnavailableError)) {
-      console.warn("[intent] LLM classification failed:", (err as Error).message);
+      console.warn("[intent] LLM classification failed:", redactSensitiveText(err));
     }
   }
 

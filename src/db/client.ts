@@ -2,6 +2,7 @@
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { config, isDatabaseConfigured } from "../config.js";
+import { redactSensitiveText } from "../security/redact-error.js";
 
 function databaseGuardError(): Error {
   return new Error(
@@ -59,7 +60,7 @@ if (!isDatabaseConfigured || !config.DATABASE_URL) {
 
   // Handle unexpected idle-client errors without crashing the process.
   pool.on("error", (err) => {
-    console.error("PostgreSQL pool error:", err.message);
+    console.error("PostgreSQL pool error:", redactSensitiveText(err, { knownSecrets: [config.DATABASE_URL] }));
   });
 
   db = drizzle(pool);

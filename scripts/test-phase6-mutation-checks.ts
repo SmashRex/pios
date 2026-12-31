@@ -90,6 +90,24 @@ const MUTANTS: Mutant[] = [
     expectedKilledScenarioIds: ["A-04"],
     issueIds: ["N-07", "E-02"],
   },
+  {
+    id: "M-09",
+    title: "Disable central owner-approval enforcement in evaluatePlaybookExecutionGate execute mode",
+    file: "src/intelligence/playbooks/capabilities.ts",
+    search: 'if (requiredApproval && mode !== "prepare_confirmation") {',
+    replace: 'if (false && requiredApproval && mode !== "prepare_confirmation") {',
+    expectedKilledScenarioIds: ["E-11"],
+    issueIds: ["F-01", "P-09"],
+  },
+  {
+    id: "M-10",
+    title: "Disable hedged/deliberative destructive reference check in analyzeOperationalSafetySingle",
+    file: "src/intelligence/interaction/intent-resolver.ts",
+    search: "if (HEDGED_DESTRUCTIVE_RE.test(trimmed) && !hasDecisiveOverrideAfterHedge(trimmed)) {",
+    replace: "if (false && HEDGED_DESTRUCTIVE_RE.test(trimmed) && !hasDecisiveOverrideAfterHedge(trimmed)) {",
+    expectedKilledScenarioIds: ["A-14"],
+    issueIds: ["F-NEW-01", "P1-D08"],
+  },
 ];
 
 async function prepareWorkspace(dest: string): Promise<void> {

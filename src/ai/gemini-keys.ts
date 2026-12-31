@@ -1,4 +1,5 @@
 import { config } from "../config.js";
+import { redactSensitiveText } from "../security/redact-error.js";
 
 export type GeminiKeySlot = {
   slot: "gemini-key-1" | "gemini-key-2" | "gemini-key-3" | "gemini-key-4";
@@ -241,15 +242,11 @@ export function recordGeminiKeySuccess(slot: string, modelId: string, nowMs = Da
 }
 
 function sanitizeAuthMessage(slot: string, message: string): string {
-  let clean = message
-    .replace(/AIza[0-9A-Za-z_-]{10,}/g, "[REDACTED]")
-    .replace(/sk-or-[0-9A-Za-z_-]{6,}/g, "[REDACTED]")
-    .replace(/Bearer\s+[0-9A-Za-z._-]+/gi, "Bearer [REDACTED]");
   const keyInfo = getGeminiKeySlots().find((k) => k.slot === slot);
-  if (keyInfo?.apiKey) {
-    clean = clean.split(keyInfo.apiKey).join("[REDACTED]");
-  }
-  return clean.slice(0, 200);
+  return redactSensitiveText(message, {
+    maxLength: 200,
+    knownSecrets: keyInfo?.apiKey ? [keyInfo.apiKey] : undefined,
+  });
 }
 
 export function recordGeminiKeyAuthError(slot: string, message: string, nowMs = Date.now()): void {
