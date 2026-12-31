@@ -10,8 +10,25 @@ import {
   type MessageContextItem,
   type MessageContextType,
 } from "../../db/schema.js";
+import {
+  listRecentConversationTurns,
+  recordInMemoryTurn,
+  type ConversationTurnRecord,
+} from "./history-context.js";
+import {
+  defaultPendingClarificationStore,
+  type PendingClarificationRecord,
+  type PendingClarificationStatus,
+  type SavePendingClarificationInput,
+} from "./pending-clarification.js";
 
-export type { ConversationStylePreferences, MessageContextItem, MessageContextType };
+export type {
+  ConversationStylePreferences,
+  ConversationTurnRecord,
+  MessageContextItem,
+  MessageContextType,
+  PendingClarificationRecord,
+};
 
 export type ConversationContextRecord = {
   chatId: number;
@@ -63,6 +80,17 @@ export type ContextStore = {
   saveMessageContext?(input: SaveMessageContextInput): Promise<MessageContextRecord>;
   getMessageContext?(chatId: number, messageId: number): Promise<MessageContextRecord | null>;
   listRecentMessageContexts?(chatId: number, limit?: number): Promise<MessageContextRecord[]>;
+  getRecentConversationTurns?(chatId: number, limit?: number): Promise<ConversationTurnRecord[]>;
+  recordConversationTurn?(chatId: number, turn: ConversationTurnRecord): Promise<void>;
+  getPendingClarification?(chatId: number, now?: Date): Promise<PendingClarificationRecord | null>;
+  savePendingClarification?(input: SavePendingClarificationInput): Promise<PendingClarificationRecord>;
+  transitionPendingClarification?(
+    chatId: number,
+    id: string,
+    status: Exclude<PendingClarificationStatus, "active">,
+    now?: Date
+  ): Promise<PendingClarificationRecord | null>;
+  cancelPendingClarifications?(chatId: number, now?: Date): Promise<number>;
 };
 
 // Lightweight process-local mirror ONLY when PostgreSQL is unconfigured/mocked.
@@ -283,6 +311,32 @@ export const defaultContextStore: ContextStore = {
       .limit(limit);
     return rows.map(mapMessageContextRow);
   },
+
+  async getRecentConversationTurns(chatId, limit = 6) {
+    return listRecentConversationTurns(chatId, limit);
+  },
+
+  async recordConversationTurn(chatId, turn) {
+    if (!isDatabaseConfigured) {
+      await recordInMemoryTurn(chatId, turn);
+    }
+  },
+
+  async getPendingClarification(chatId, now) {
+    return defaultPendingClarificationStore.getActive(chatId, now);
+  },
+
+  async savePendingClarification(input) {
+    return defaultPendingClarificationStore.save(input);
+  },
+
+  async transitionPendingClarification(chatId, id, status, now) {
+    return defaultPendingClarificationStore.transition(chatId, id, status, now);
+  },
+
+  async cancelPendingClarifications(chatId, now) {
+    return defaultPendingClarificationStore.cancelAllActive(chatId, now);
+  },
 };
 
 export type ResolvedStoryResult =
@@ -330,6 +384,14 @@ const LIST_CONTEXT_TYPES = new Set<MessageContextType>([
   "morning_brief",
   "stored_news_search",
   "topic_watch_results",
+]);
+
+const STORY_CONTEXT_TYPES = new Set<MessageContextType>([
+  "morning_brief",
+  "stored_news_search",
+  "topic_watch_results",
+  "story_explanation",
+  "link_response",
 ]);
 
 function describeContext(record: MessageContextRecord): string {
@@ -529,7 +591,9 @@ export async function resolveStoryReference(
   const recent = store.listRecentMessageContexts
     ? await store.listRecentMessageContexts(params.chatId, 8)
     : [];
-  const storyContexts = recent.filter((r) => r.items.length > 0 && r.contextType !== "watch_list");
+  const storyContexts = recent.filter(
+    (r) => r.items.length > 0 && STORY_CONTEXT_TYPES.has(r.contextType)
+  );
   const recentLists = distinctRecentLists(storyContexts);
   const latestList = recentLists[0] ?? null;
   const latestStoryContext = storyContexts[0] ?? null;

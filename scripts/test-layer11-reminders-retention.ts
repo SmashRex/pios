@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 
-process.env.NODE_ENV = "test";
-process.env.PIOS_DISABLE_DB_PERSISTENCE = "true";
-process.env.DATABASE_URL = "";
-process.env.GEMINI_API_KEY1 = "";
+import { installNoExternalFetchTrap, isolateOfflineTestEnv } from "./offline-test-env.js";
+
+isolateOfflineTestEnv();
+const fetchTrap = installNoExternalFetchTrap("test-layer11-reminders-retention");
 
 const [
   { advanceRecurrenceInstant, parseReminderRequest },
@@ -154,7 +154,7 @@ await test("full reminder lifecycle: create -> list -> reschedule -> complete & 
   assert.match(confirmed.text, /cancelled/i);
 });
 
-await test("failed one-time reminder remains retryable and stops after five attempts", async () => {
+await test("failed one-time reminder remains retryable with backoff and stops after five attempts", async () => {
   clearInMemoryRemindersForTest();
   const chatId = 991003;
   const now = new Date("2026-12-26T10:00:00Z");
@@ -164,19 +164,26 @@ await test("failed one-time reminder remains retryable and stops after five atte
     now,
   });
   assert.equal(created.execution?.status, "completed");
-  const dueTime = new Date("2026-12-26T10:01:30Z");
+  let attemptNow = new Date("2026-12-26T10:01:30Z");
+  const expectedBackoffsMs = [60_000, 120_000, 300_000, 600_000];
 
   for (let attempt = 1; attempt <= 5; attempt += 1) {
-    const due = await claimDueReminders(10, dueTime);
+    const due = await claimDueReminders(10, attemptNow);
     assert.equal(due.length, 1);
+    assert.equal(due[0]!.deliveryAttempts, attempt);
     await finalizeReminderDelivery(due[0]!, {
       ok: false,
       error: "simulated delivery failure",
-      now: dueTime,
+      now: attemptNow,
     });
+    if (attempt < 5) {
+      const tooEarly = await claimDueReminders(10, new Date(attemptNow.getTime() + 1_000));
+      assert.equal(tooEarly.length, 0, "Retry must respect backoff window");
+      attemptNow = new Date(attemptNow.getTime() + expectedBackoffsMs[attempt - 1]! + 1_000);
+    }
   }
 
-  const retryAfterLimit = await claimDueReminders(10, dueTime);
+  const retryAfterLimit = await claimDueReminders(10, new Date(attemptNow.getTime() + 3_600_000));
   assert.equal(retryAfterLimit.length, 0);
 });
 
@@ -190,4 +197,6 @@ await test("conservative retention defaults protect user data and run cleanly in
   assert.ok(dryResults.every((r) => r.dryRun === true));
 });
 
-console.log(`\n${passed} Layer 11 reminder & retention tests passed`);
+assert.equal(fetchTrap.getAttemptCount(), 0, "Expected 0 outbound fetch attempts");
+fetchTrap.restore();
+console.log(`\n${passed} Layer 11 reminder & retention tests passed (0 outbound HTTP requests)`);

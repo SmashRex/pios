@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 
 // Enforce zero-live-DB, zero-live-network isolation BEFORE importing PIOS modules.
-process.env.NODE_ENV = "test";
-process.env.PIOS_DISABLE_DB_PERSISTENCE = "true";
-process.env.DATABASE_URL = "";
-process.env.GEMINI_API_KEY1 = "";
+import { installNoExternalFetchTrap, isolateOfflineTestEnv } from "./offline-test-env.js";
+
+isolateOfflineTestEnv();
+const fetchTrap = installNoExternalFetchTrap("test-blackbox-acceptance");
 process.env.TELEGRAM_BOT_TOKEN = "";
 process.env.TELEGRAM_OWNER_CHAT_ID1 = "4242";
 process.env.TELEGRAM_MODE = "polling";
@@ -634,10 +634,15 @@ async function main() {
     console.log("PASS Suite 6: delivery_status lifecycle (delivered / unknown / failed)");
   }
 
-  console.log("All 6 black-box acceptance suites passed cleanly (zero live DB writes).");
+  assert.equal(fetchTrap.getAttemptCount(), 0, "Expected 0 outbound fetch attempts");
+  console.log("All 6 black-box acceptance suites passed cleanly (zero live DB writes, 0 outbound HTTP requests).");
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+main()
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  })
+  .finally(() => {
+    fetchTrap.restore();
+  });

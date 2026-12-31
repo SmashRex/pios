@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 
-process.env.NODE_ENV = "test";
-process.env.PIOS_DISABLE_DB_PERSISTENCE = "true";
-process.env.DATABASE_URL = "";
+import { installNoExternalFetchTrap, isolateOfflineTestEnv } from "./offline-test-env.js";
+
+isolateOfflineTestEnv();
+const fetchTrap = installNoExternalFetchTrap("test-email-intelligence");
 process.env.RESEND_API_KEY = "re_test_offline_placeholder_only";
 process.env.RESEND_FROM = "onboarding@resend.dev";
 process.env.RESEND_TO = "owner@example.com";
@@ -244,4 +245,6 @@ await test("nextWeeklyInstant computes upcoming Sunday 18:00 Africa/Lagos cleanl
   assert.equal(next.toISOString(), "2026-12-27T17:00:00.000Z");
 });
 
-console.log(`\n${passed} email intelligence tests passed`);
+assert.equal(fetchTrap.getAttemptCount(), 0, "Expected 0 outbound fetch attempts");
+fetchTrap.restore();
+console.log(`\n${passed} email intelligence tests passed (0 outbound HTTP requests)`);

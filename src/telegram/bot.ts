@@ -9,9 +9,13 @@ import { getBrief } from "../brief/get-brief.js";
 import {
   briefItemToContextItem,
   defaultContextStore,
+  type ContextStore,
 } from "../intelligence/interaction/context-resolver.js";
+import { hasMultiReminderTargets } from "../intelligence/interaction/intent-resolver.js";
+import { hasCorruptedUuid } from "../intelligence/interaction/language-normalizer.js";
 import { formatWatchListResponse } from "../intelligence/interaction/response-formatter.js";
 import { linkMessageToEntity } from "./message-entity-links.js";
+import { formatAiStatusReport } from "./ai-status.js";
 import { downloadTelegramFile } from "../documents/download-telegram-file.js";
 import { MAX_DOCUMENT_BYTES } from "../documents/extract-document.js";
 import {
@@ -26,17 +30,26 @@ import {
   deleteTopicWatcher,
   deleteTopicWatcherById,
   getTopicWatcherById,
+  isValidTopicWatchId,
   listTopicWatchers,
 } from "../news/topic-watchers.js";
-import { formatReminderLocalTime, parseReminderRequest } from "../reminders/reminder-parser.js";
+import {
+  formatReminderLocalTime,
+  parseReminderRequest,
+  parseReminderUpdate,
+} from "../reminders/reminder-parser.js";
 import {
   cancelReminder,
   completeReminder,
   createReminder,
   findReminderByReference,
   listReminders,
+  updateReminderSchedule,
 } from "../reminders/reminder-store.js";
 import {
+  buildDocumentSnapshot,
+  buildReminderSnapshot,
+  buildTopicWatchSnapshot,
   createDestructiveConfirmation,
 } from "../safety/destructive-confirmations.js";
 
@@ -65,10 +78,35 @@ export type BotDependencies = {
   deleteTopicWatcher: typeof deleteTopicWatcher;
   deleteTopicWatcherById: typeof deleteTopicWatcherById;
   getTopicWatcherById: typeof getTopicWatcherById;
+  listReminders: typeof listReminders;
+  findReminderByReference: typeof findReminderByReference;
+  completeReminder: typeof completeReminder;
+  createReminder: typeof createReminder;
+  updateReminderSchedule?: typeof updateReminderSchedule;
+  contextStore?: ContextStore;
   downloadDocument: typeof downloadTelegramFile;
 };
 
 type TelegramCommand = { name: string; args: string };
+
+const REMIND_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/i;
+
+function parseReminderCommandRef(referenceText: string): {
+  id: string | null;
+  position: number | null;
+  query: string | null;
+} {
+  const trimmed = referenceText.trim();
+  const uuidMatch = REMIND_UUID_RE.exec(trimmed);
+  if (uuidMatch) {
+    return { id: uuidMatch[0], position: null, query: null };
+  }
+  const positionMatch = /^(?:reminder\s*)?(?:number\s*)?(?:#\s*)?(\d{1,2})$/i.exec(trimmed);
+  if (positionMatch) {
+    return { id: null, position: Number(positionMatch[1]), query: null };
+  }
+  return { id: null, position: null, query: trimmed || null };
+}
 
 function parseTelegramCommand(text: string): TelegramCommand | null {
   if (!text.startsWith("/")) return null;
@@ -99,6 +137,12 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
     deleteTopicWatcher,
     deleteTopicWatcherById,
     getTopicWatcherById,
+    listReminders,
+    findReminderByReference,
+    completeReminder,
+    createReminder,
+    updateReminderSchedule,
+    contextStore: defaultContextStore,
     downloadDocument: downloadTelegramFile,
     ...overrides,
   };
@@ -163,7 +207,7 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
 
     if (command.name === "confirm") {
       const token = command.args.trim();
-      if (!/^[0-9a-f-]{36}$/i.test(token)) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(token)) {
         return deps.replyAndStore(ctx, "That confirmation token is malformed.");
       }
       return deps.handleTextMessage(ctx);
@@ -174,6 +218,10 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
         ctx,
         `Personal Intelligence OS is online.\nYour chat ID is ${ctx.chat.id}.`
       );
+    }
+
+    if (command.name === "ai") {
+      return deps.replyAndStore(ctx, formatAiStatusReport(), { disableLinkPreview: true });
     }
 
     if (command.name === "brief") {
@@ -265,20 +313,38 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
       }
       if (action === "remove" && rest.length > 0) {
         try {
-          const name = rest.join(" ").trim();
-          const watchers = await deps.listTopicWatchers();
-          const matches = watchers.filter(
-            (item) => item.name.toLowerCase() === name.toLowerCase()
-          );
-          if (matches.length === 0) return deps.replyAndStore(ctx, "I couldn't find that topic watch. No action was taken.");
-          if (matches.length > 1) return deps.replyAndStore(ctx, "Multiple topic watches match that name. Please use the exact watch ID.");
-          const watcher = matches[0]!;
+          const targetRef = rest.join(" ").trim();
+          let watcher: Awaited<ReturnType<typeof deps.getTopicWatcherById>> = null;
+          if (isValidTopicWatchId(targetRef)) {
+            watcher = await deps.getTopicWatcherById(targetRef);
+            if (!watcher) {
+              return deps.replyAndStore(ctx, "I couldn't find a topic watch with that ID. No action was taken.");
+            }
+          } else {
+            const watchers = await deps.listTopicWatchers();
+            const matches = watchers.filter(
+              (item) => item.name.toLowerCase() === targetRef.toLowerCase()
+            );
+            if (matches.length === 0) return deps.replyAndStore(ctx, "I couldn't find that topic watch. No action was taken.");
+            if (matches.length > 1) {
+              const options = matches.map((item) => `"${item.name}" (${item.id})`).join(", ");
+              return deps.replyAndStore(
+                ctx,
+                `Multiple topic watches match "${targetRef}": ${options}. Please reply with /watch remove <watch-id>.`
+              );
+            }
+            watcher = matches[0]!;
+          }
+          const watchSnapshot = buildTopicWatchSnapshot(watcher);
+          if (!watchSnapshot) {
+            return deps.replyAndStore(ctx, "That topic watch has incomplete metadata and cannot be safely removed right now.");
+          }
           const confirmation = await createDestructiveConfirmation({
             chatId: ctx.chat.id,
             action: "remove_topic_watch",
             targetId: watcher.id,
             targetLabel: watcher.name,
-            targetSnapshot: { id: watcher.id, name: watcher.name },
+            targetSnapshot: watchSnapshot,
           });
           return deps.replyAndStore(ctx, `Confirm removal of topic watch "${watcher.name}" with /confirm ${confirmation.token}`);
         } catch {
@@ -339,17 +405,16 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
       try {
         const document = await deps.getStoredDocumentById(id);
         if (!document) return deps.replyAndStore(ctx, "I couldn't find that document. No action was taken.");
+        const targetSnapshot = buildDocumentSnapshot(document);
+        if (!targetSnapshot) {
+          return deps.replyAndStore(ctx, "I couldn't safely verify that document's metadata. No action was taken.");
+        }
         const confirmation = await createDestructiveConfirmation({
           chatId: ctx.chat.id,
           action: "delete_document",
           targetId: id,
           targetLabel: id,
-          targetSnapshot: {
-            id,
-            filename: document.filename,
-            sha256: document.sha256,
-            sizeBytes: document.sizeBytes,
-          },
+          targetSnapshot,
         });
         return deps.replyAndStore(ctx, `Confirm deletion of document ${id} with /confirm ${confirmation.token}`);
       } catch {
@@ -359,83 +424,263 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
 
     if (command.name === "remind") {
       const args = command.args.trim();
+      const ctxStore = deps.contextStore ?? defaultContextStore;
+      const updateReminderFn = deps.updateReminderSchedule ?? updateReminderSchedule;
       if (!args || args.toLowerCase() === "list") {
-        const items = await listReminders(ctx.chat.id);
-        if (items.length === 0) {
-          return deps.replyAndStore(ctx, "You have no active reminders. Create one with e.g. `/remind Submit scholarship tomorrow at 9am`.");
+        try {
+          const items = await deps.listReminders(ctx.chat.id);
+          if (items.length === 0) {
+            await ctxStore.upsert(ctx.chat.id, { lastReminderId: null, lastReminderTitle: null }).catch(() => {});
+            return deps.replyAndStore(ctx, "You have no active reminders. Create one with e.g. `/remind Submit scholarship tomorrow at 9am`.");
+          }
+          const lines = items.map(
+            (r, i) =>
+              `${i + 1}. **${r.title}** — ${formatReminderLocalTime(r.dueAt, r.timeZone)} (${r.timeZone})${r.status === "paused" ? " · paused" : ""}${r.recurrence !== "none" ? ` · ${r.recurrence}` : ""}`
+          );
+          const sent = await deps.replyAndStore(ctx, `**⏰ Active Reminders (${items.length})**\n\n${lines.join("\n")}`);
+          await ctxStore
+            .upsert(ctx.chat.id, {
+              lastReminderId: items.length === 1 ? items[0]!.id : null,
+              lastReminderTitle: items.length === 1 ? items[0]!.title : null,
+            })
+            .catch(() => {});
+          if (sent?.message_id && ctxStore.saveMessageContext) {
+            await ctxStore
+              .saveMessageContext({
+                chatId: sent.chat.id,
+                messageId: sent.message_id,
+                replyToMessageId: ctx.message.message_id,
+                contextType: "reminder_list",
+                query: "active reminders",
+                briefId: null,
+                items: items.map((r, idx) => ({
+                  position: idx + 1,
+                  newsItemId: r.id,
+                  title: r.title,
+                  url: "",
+                  source: `${formatReminderLocalTime(r.dueAt, r.timeZone)} (${r.timeZone})`,
+                  publishedAt: r.dueAt.toISOString(),
+                  summary: null,
+                  why: null,
+                  category: null,
+                  line: null,
+                  trustTier: null,
+                })),
+              })
+              .catch(() => {});
+          }
+          return sent;
+        } catch {
+          return deps.replyAndStore(ctx, "I couldn't read reminders right now. Please try again later.");
         }
-        const lines = items.map(
-          (r, i) =>
-            `${i + 1}. **${r.title}** — ${formatReminderLocalTime(r.dueAt, r.timeZone)} (${r.timeZone})${r.recurrence !== "none" ? ` · ${r.recurrence}` : ""}`
-        );
-        return deps.replyAndStore(ctx, `**⏰ Active Reminders**\n\n${lines.join("\n")}`);
       }
+
+      const formatLookupFailure = (
+        found: Awaited<ReturnType<typeof deps.findReminderByReference>>,
+        actionLabel: string
+      ) => {
+        if (found.status === "stale") {
+          return `That reminder ("${found.reminder.title}") is already ${found.reminder.status} and is no longer active. Run \`/remind list\` to view active reminders.`;
+        }
+        if (found.status === "ambiguous") {
+          return `Multiple active reminders matched (${found.matches
+            .slice(0, 4)
+            .map((m) => `"${m.title}"`)
+            .join(", ")}). Please specify one exact number or title to ${actionLabel}.`;
+        }
+        return "I couldn't uniquely identify that reminder. Run `/remind list` to check numbers.";
+      };
+
+      const isMultiOrPluralCommandRef = (referenceText: string) =>
+        /^(?:all|both|every|multiple|several|them|these|those)(?:\s+(?:of\s+)?(?:the\s+|my\s+|active\s+|remaining\s+)?reminders?)?$/i.test(
+          referenceText.trim()
+        );
+
       const doneMatch = /^(?:done|complete)\s+(.+)$/i.exec(args);
       if (doneMatch) {
         const referenceText = doneMatch[1]!.trim();
-        const positionMatch =
-          /^(?:reminder\s*)?(?:number\s*)?(?:#\s*)?(\d{1,2})$/i.exec(referenceText);
-        const num = positionMatch ? Number(positionMatch[1]) : null;
-        const found = await findReminderByReference(ctx.chat.id, {
-          position: num,
-          query: num === null ? referenceText : null,
-        });
-        if (found.status !== "resolved") {
-          return deps.replyAndStore(ctx, "I couldn't uniquely identify that reminder. Run `/remind list` to check numbers.");
+        if (
+          hasCorruptedUuid(referenceText) ||
+          isMultiOrPluralCommandRef(referenceText) ||
+          hasMultiReminderTargets(`complete reminder ${referenceText}`)
+        ) {
+          return deps.replyAndStore(
+            ctx,
+            "Please specify a single clean reminder number, title, or ID to mark complete. No action was taken."
+          );
         }
-        const completed = await completeReminder(ctx.chat.id, found.reminder.id);
-        return deps.replyAndStore(ctx, completed ? `Reminder "${completed.title}" marked complete.` : "Could not complete reminder.");
+        const ref = parseReminderCommandRef(referenceText);
+        try {
+          const found = await deps.findReminderByReference(ctx.chat.id, ref);
+          if (found.status !== "resolved") {
+            return deps.replyAndStore(ctx, formatLookupFailure(found, "complete"));
+          }
+          const completed = await deps.completeReminder(ctx.chat.id, found.reminder.id);
+          if (completed) {
+            await ctxStore.upsert(ctx.chat.id, { lastReminderId: null, lastReminderTitle: null }).catch(() => {});
+          }
+          return deps.replyAndStore(ctx, completed ? `Reminder "${completed.title}" marked complete.` : "Could not complete reminder.");
+        } catch {
+          return deps.replyAndStore(ctx, "I couldn't complete that reminder right now. No action was taken.");
+        }
       }
+
       const cancelMatch = /^(?:cancel|remove|delete)\s+(.+)$/i.exec(args);
       if (cancelMatch) {
         const referenceText = cancelMatch[1]!.trim();
-        const positionMatch =
-          /^(?:reminder\s*)?(?:number\s*)?(?:#\s*)?(\d{1,2})$/i.exec(referenceText);
-        const num = positionMatch ? Number(positionMatch[1]) : null;
-        const found = await findReminderByReference(ctx.chat.id, {
-          position: num,
-          query: num === null ? referenceText : null,
-        });
-        if (found.status !== "resolved") {
-          return deps.replyAndStore(ctx, "I couldn't uniquely identify that reminder. Run `/remind list` to check numbers.");
+        if (
+          hasCorruptedUuid(referenceText) ||
+          isMultiOrPluralCommandRef(referenceText) ||
+          hasMultiReminderTargets(`cancel reminder ${referenceText}`)
+        ) {
+          return deps.replyAndStore(
+            ctx,
+            "Please specify a single clean reminder number, title, or ID to cancel. No action was taken."
+          );
         }
-        const confirmation = await createDestructiveConfirmation({
-          chatId: ctx.chat.id,
-          action: "cancel_reminder",
-          targetId: found.reminder.id,
-          targetLabel: found.reminder.title,
-          targetSnapshot: {
-            id: found.reminder.id,
-            title: found.reminder.title,
-            status: found.reminder.status,
-            dueAt: found.reminder.dueAt.toISOString(),
-          },
-        });
-        return deps.replyAndStore(ctx, `Confirm cancellation of reminder "${found.reminder.title}" with /confirm ${confirmation.token}`);
+        const ref = parseReminderCommandRef(referenceText);
+        try {
+          const found = await deps.findReminderByReference(ctx.chat.id, ref);
+          if (found.status !== "resolved") {
+            return deps.replyAndStore(ctx, formatLookupFailure(found, "cancel"));
+          }
+          const targetSnapshot = buildReminderSnapshot(found.reminder);
+          if (!targetSnapshot) {
+            return deps.replyAndStore(ctx, "I couldn't safely verify that reminder's metadata. No action was taken.");
+          }
+          const confirmation = await createDestructiveConfirmation({
+            chatId: ctx.chat.id,
+            action: "cancel_reminder",
+            targetId: found.reminder.id,
+            targetLabel: found.reminder.title,
+            targetSnapshot,
+          });
+          return deps.replyAndStore(ctx, `Confirm cancellation of reminder "${found.reminder.title}" with /confirm ${confirmation.token}`);
+        } catch {
+          return deps.replyAndStore(ctx, "I couldn't cancel that reminder right now. No action was taken.");
+        }
       }
+
+      const pauseResumeMatch = /^(pause|resume|unpause)\s+(.+)$/i.exec(args);
+      if (pauseResumeMatch) {
+        const actionVerb = pauseResumeMatch[1]!.toLowerCase();
+        const referenceText = pauseResumeMatch[2]!.trim();
+        if (
+          hasCorruptedUuid(referenceText) ||
+          isMultiOrPluralCommandRef(referenceText) ||
+          hasMultiReminderTargets(`${actionVerb} reminder ${referenceText}`)
+        ) {
+          return deps.replyAndStore(
+            ctx,
+            `Please specify a single clean reminder number, title, or ID to ${actionVerb}. No action was taken.`
+          );
+        }
+        const ref = parseReminderCommandRef(referenceText);
+        try {
+          const found = await deps.findReminderByReference(ctx.chat.id, ref);
+          if (found.status !== "resolved") {
+            return deps.replyAndStore(ctx, formatLookupFailure(found, actionVerb));
+          }
+          const nextStatus = actionVerb === "pause" ? "paused" : "pending";
+          const updated = await updateReminderFn(ctx.chat.id, found.reminder.id, { status: nextStatus });
+          if (!updated) {
+            return deps.replyAndStore(ctx, `Could not ${actionVerb} that reminder.`);
+          }
+          return deps.replyAndStore(
+            ctx,
+            `⏰ Reminder "${updated.title}" is now ${updated.status} (${formatReminderLocalTime(updated.dueAt, updated.timeZone)} ${updated.timeZone}).`
+          );
+        } catch {
+          return deps.replyAndStore(ctx, `I couldn't ${actionVerb} that reminder right now. No action was taken.`);
+        }
+      }
+
+      const updateMatch = /^(update|reschedule|move|rename)\s+(\S+)\s+(.+)$/i.exec(args);
+      if (updateMatch) {
+        const verb = updateMatch[1]!.toLowerCase();
+        const targetToken = updateMatch[2]!.trim();
+        const changesText = updateMatch[3]!.trim();
+        if (
+          hasCorruptedUuid(targetToken) ||
+          isMultiOrPluralCommandRef(targetToken) ||
+          hasMultiReminderTargets(args)
+        ) {
+          return deps.replyAndStore(
+            ctx,
+            "Please specify a single reminder number or ID and your updated schedule or title."
+          );
+        }
+        const ref = parseReminderCommandRef(targetToken);
+        try {
+          const found = await deps.findReminderByReference(ctx.chat.id, ref);
+          if (found.status !== "resolved") {
+            return deps.replyAndStore(ctx, formatLookupFailure(found, "update"));
+          }
+          const normalizedUpdateText = `${verb} reminder ${targetToken} ${
+            /^to\b/i.test(changesText) ? changesText : `to ${changesText}`
+          }`;
+          const parsedUpdate = parseReminderUpdate(normalizedUpdateText, found.reminder);
+          if (parsedUpdate.ambiguous || !parsedUpdate.hasAnyChange) {
+            return deps.replyAndStore(
+              ctx,
+              parsedUpdate.clarificationQuestion ??
+                `How should I update "${found.reminder.title}"? (e.g. tomorrow at 9am, or a new title)`
+            );
+          }
+          const updated = await updateReminderFn(ctx.chat.id, found.reminder.id, {
+            ...(parsedUpdate.title !== undefined ? { title: parsedUpdate.title } : {}),
+            ...(parsedUpdate.dueAt !== undefined ? { dueAt: parsedUpdate.dueAt } : {}),
+            ...(parsedUpdate.timeZone !== undefined ? { timeZone: parsedUpdate.timeZone } : {}),
+            ...(parsedUpdate.recurrence !== undefined ? { recurrence: parsedUpdate.recurrence } : {}),
+            ...(parsedUpdate.urgency !== undefined ? { urgency: parsedUpdate.urgency } : {}),
+            ...(parsedUpdate.notifyVia !== undefined ? { notifyVia: parsedUpdate.notifyVia } : {}),
+            ...(parsedUpdate.status !== undefined ? { status: parsedUpdate.status } : {}),
+          });
+          if (!updated) {
+            return deps.replyAndStore(ctx, "I couldn't update that reminder because it is no longer active.");
+          }
+          await ctxStore
+            .upsert(ctx.chat.id, { lastReminderId: updated.id, lastReminderTitle: updated.title })
+            .catch(() => {});
+          return deps.replyAndStore(
+            ctx,
+            `**⏰ Reminder Updated**\n\n**${updated.title}**\nDue: ${formatReminderLocalTime(updated.dueAt, updated.timeZone)} (${updated.timeZone})\nStatus: ${updated.status}`
+          );
+        } catch {
+          return deps.replyAndStore(ctx, "I couldn't update that reminder right now. No action was taken.");
+        }
+      }
+
       const parsed = parseReminderRequest(args, { defaultTimeZone: config.OWNER_TIME_ZONE });
       if (parsed.ambiguous || !parsed.dueAt || !parsed.title) {
         return deps.replyAndStore(ctx, parsed.clarificationQuestion ?? "When should I remind you?");
       }
-      const saved = await createReminder({
-        chatId: ctx.chat.id,
-        title: parsed.title,
-        dueAt: parsed.dueAt,
-        timeZone: parsed.timeZone,
-        recurrence: parsed.recurrence,
-        urgency: parsed.urgency,
-        notifyVia: parsed.notifyVia,
-      });
-      return deps.replyAndStore(
-        ctx,
-        `⏰ Reminder saved: **${saved.title}**\nDue: ${formatReminderLocalTime(saved.dueAt, saved.timeZone)} (${saved.timeZone})${saved.recurrence !== "none" ? `\nRepeats: ${saved.recurrence}` : ""}`
-      );
+      try {
+        const saved = await deps.createReminder({
+          chatId: ctx.chat.id,
+          title: parsed.title,
+          dueAt: parsed.dueAt,
+          timeZone: parsed.timeZone,
+          recurrence: parsed.recurrence,
+          urgency: parsed.urgency,
+          notifyVia: parsed.notifyVia,
+        });
+        await ctxStore
+          .upsert(ctx.chat.id, { lastReminderId: saved.id, lastReminderTitle: saved.title })
+          .catch(() => {});
+        return deps.replyAndStore(
+          ctx,
+          `⏰ Reminder saved: **${saved.title}**\nDue: ${formatReminderLocalTime(saved.dueAt, saved.timeZone)} (${saved.timeZone})${saved.recurrence !== "none" ? `\nRepeats: ${saved.recurrence}` : ""}`
+        );
+      } catch {
+        return deps.replyAndStore(ctx, "I couldn't save that reminder right now. Please try again later.");
+      }
     }
 
     const unsupported = command.name ? `/${command.name}` : `/${command.args}`;
     return deps.replyAndStore(
       ctx,
-      `I don't recognize ${unsupported}. Supported commands are /start, /brief [hours] (1-168), /watch, /remind, /docsearch and /docdelete.`
+      `I don't recognize ${unsupported}. Supported commands are /start, /ai, /brief [hours] (1-168), /watch, /remind, /docsearch and /docdelete.`
     );
   });
 
@@ -461,12 +706,46 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
         document.mime_type ?? "application/octet-stream",
         buffer
       );
-      return deps.replyAndStore(
+      await defaultContextStore
+        .upsert(ctx.chat.id, {
+          lastDocumentId: result.id,
+          lastDocumentFilename: result.filename,
+        })
+        .catch(() => {});
+      const sent = await deps.replyAndStore(
         ctx,
         result.duplicate
           ? `That document's contents are already stored as ${result.id}.`
           : `Document extracted and stored as ${result.id}. Search with /docsearch words; delete it with /docdelete ${result.id}.`
       );
+      if (defaultContextStore.saveMessageContext && sent?.chat?.id && sent?.message_id) {
+        await defaultContextStore
+          .saveMessageContext({
+            chatId: sent.chat.id,
+            messageId: sent.message_id,
+            replyToMessageId: ctx.message.message_id,
+            contextType: "document_results",
+            query: result.filename,
+            briefId: null,
+            items: [
+              {
+                position: 1,
+                newsItemId: result.id,
+                title: result.filename,
+                url: "",
+                source: "stored_document",
+                publishedAt: null,
+                summary: null,
+                why: null,
+                category: null,
+                line: result.id,
+                trustTier: null,
+              },
+            ],
+          })
+          .catch(() => {});
+      }
+      return sent;
     } catch (error) {
       console.error(
         `[documents] upload failed: ${error instanceof Error ? error.name : "unknown error"}`

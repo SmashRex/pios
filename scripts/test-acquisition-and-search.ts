@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { eq } from "drizzle-orm";
 
-process.env.NODE_ENV = "test";
-process.env.PIOS_DISABLE_DB_PERSISTENCE = "true";
-process.env.DATABASE_URL = "";
-process.env.GEMINI_API_KEY1 = "";
+import { installNoExternalFetchTrap, isolateOfflineTestEnv } from "./offline-test-env.js";
+
+isolateOfflineTestEnv();
+const fetchTrap = installNoExternalFetchTrap("test-acquisition-and-search");
 
 const [
   { buildStoredNewsWhereClause, inferStoryCategory, rankAndFilterNewsMatches },
@@ -261,12 +261,16 @@ await test("LiveSearchProvider parses arXiv Atom & Crossref JSON cleanly and unc
   assert.equal(report.liveWeb?.available, false);
 });
 
-await test("static HTML index parser restricts to same origin and rejects javascript: links", () => {
+await test("static HTML index parser restricts to same origin, extracts datetime, filters short captions, and rejects javascript: links", () => {
   const html = `
     <main>
       <article>
-        <h2><a href="/media/news/digital-policy-2026">NITDA Launches Digital Policy Framework 2026</a></h2>
-        <p>Official roadmap published for national digital infrastructure.</p>
+        <div class="card">
+          <p class="caption">Policy</p>
+          <h2><a href="/media/news/digital-policy-2026">NITDA Launches Digital Policy Framework 2026</a></h2>
+          <p>Official roadmap published for national digital infrastructure.</p>
+          <p><time datetime="2026-12-23">23 December 2026</time></p>
+        </div>
       </article>
       <article>
         <a href="javascript:alert(1)">Malicious Javascript Link Should Be Ignored</a>
@@ -279,6 +283,7 @@ await test("static HTML index parser restricts to same origin and rejects javasc
   assert.equal(items.length, 1);
   assert.equal(items[0]?.url, "https://nitda.gov.ng/media/news/digital-policy-2026");
   assert.match(items[0]?.summary ?? "", /Official roadmap/);
+  assert.equal(items[0]?.publishedAt?.toISOString().slice(0, 10), "2026-12-23");
 });
 
 await test("source lifecycle enforces valid DISCOVERED -> ASSESSED -> APPROVED -> MONITORED -> SUSPENDED transitions & blocks SSRF URLs", async () => {
@@ -302,4 +307,6 @@ await test("source lifecycle enforces valid DISCOVERED -> ASSESSED -> APPROVED -
   assert.equal(cr.isConfigured(), true);
 });
 
-console.log(`\n${passed} intelligence acquisition & adversarial search tests passed`);
+assert.equal(fetchTrap.getAttemptCount(), 0, "Expected 0 outbound fetch attempts");
+fetchTrap.restore();
+console.log(`\n${passed} intelligence acquisition & adversarial search tests passed (0 outbound HTTP requests)`);

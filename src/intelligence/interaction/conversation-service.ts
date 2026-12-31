@@ -5,22 +5,29 @@ import { explainBriefItem } from "../../brief/explain-brief-item.js";
 import { getBrief } from "../../brief/get-brief.js";
 import type { BriefItemDetails } from "../../brief/load-brief-items.js";
 import { saveBrief } from "../../brief/save-and-reuse-briefs.js";
-import { config, isDatabaseConfigured, isGeminiConfigured } from "../../config.js";
+import { config, isAnyAiConfigured, isDatabaseConfigured, isGeminiConfigured } from "../../config.js";
 import { describeNow } from "../../current-date-and-time.js";
 import {
   deleteStoredDocument,
   excerptAroundMatch,
   getStoredDocumentById,
+  getStoredDocumentWithTextById,
   searchStoredDocuments,
+  searchWithinDocument,
 } from "../../documents/store-document.js";
 import {
   createTopicWatcher,
   deleteTopicWatcher,
   deleteTopicWatcherById,
   getTopicWatcherById,
+  isValidTopicWatchId,
   listTopicWatchers,
 } from "../../news/topic-watchers.js";
-import { formatReminderLocalTime, parseReminderRequest } from "../../reminders/reminder-parser.js";
+import {
+  formatReminderLocalTime,
+  parseReminderRequest,
+  parseReminderUpdate,
+} from "../../reminders/reminder-parser.js";
 import {
   cancelReminder,
   completeReminder,
@@ -30,12 +37,22 @@ import {
   updateReminderSchedule,
 } from "../../reminders/reminder-store.js";
 import {
+  evaluatePlaybookExecutionGate,
+  RUNTIME_CAPABILITY_MANIFEST,
+  type RuntimeCapabilitySpec,
+} from "../playbooks/capabilities.js";
+import {
   finishPlaybookExecution,
   startPlaybookExecution,
 } from "../playbooks/executor.js";
 import { loadPlaybook } from "../playbooks/loader.js";
+import { PLAYBOOK_REGISTRY } from "../playbooks/registry.js";
 import { resolvePlaybookForIntent } from "../playbooks/resolver.js";
-import type { PlaybookExecutionRecord, QualityCheckResult } from "../playbooks/types.js";
+import type {
+  PlaybookExecutionRecord,
+  PlaybookRegistryEntry,
+  QualityCheckResult,
+} from "../playbooks/types.js";
 import {
   evaluateCheck,
   verifyDocumentSearchChecks,
@@ -53,6 +70,27 @@ import {
   type MessageContextRecord,
   type MessageContextType,
 } from "./context-resolver.js";
+import {
+  buildMergedReminderTextFromPending,
+  defaultPendingClarificationStore,
+  extractMultiSelectionIndices,
+  extractOrdinalSelection,
+  isFreshUnrelatedCommand,
+  isLikelyScheduleFragment,
+  isPendingCancellationMessage,
+  resolveDocumentCandidateFromReply,
+  type DocumentCandidateSummary,
+  type PendingClarificationRecord,
+  type PendingClarificationStatus,
+  type PendingReminderDraft,
+  type SavePendingClarificationInput,
+} from "./pending-clarification.js";
+import {
+  buildBoundedConversationContext,
+  listRecentConversationTurns,
+  recordInMemoryTurn,
+  type ConversationTurnRecord,
+} from "./history-context.js";
 import type { ResolvedIntent } from "./intent-contract.js";
 import { resolveIntent, resolveIntentDeterministic } from "./intent-resolver.js";
 import {
@@ -77,7 +115,12 @@ import {
   acquireIntelligence,
   deepInvestigateUrl,
 } from "../acquisition/acquisition-router.js";
-import { LANGUAGE_RESOURCE_VERSION, normalizeLanguage } from "./language-normalizer.js";
+import {
+  hasCorruptedUuid,
+  hasInvisibleUnicode,
+  LANGUAGE_RESOURCE_VERSION,
+  normalizeLanguage,
+} from "./language-normalizer.js";
 import {
   interpretLanguageUnderstanding,
   interpretationToResolvedIntent,
@@ -87,8 +130,19 @@ import {
   LANGUAGE_INTERPRETATION_SCHEMA_VERSION,
 } from "../../ai/language-understanding.js";
 import { resolvedIntentSchema } from "./intent-contract.js";
-import { isNegatedOperationalInstruction } from "./intent-resolver.js";
 import {
+  analyzeOperationalSafety,
+  describeOperationalHowTo,
+  MAX_CONVERSATION_INPUT_CHARS,
+} from "./intent-resolver.js";
+export { MAX_CONVERSATION_INPUT_CHARS } from "./intent-resolver.js";
+import {
+  buildDocumentSnapshot,
+  buildReminderSnapshot,
+  buildTopicWatchSnapshot,
+  doesDocumentSnapshotMatch,
+  doesReminderSnapshotMatch,
+  doesTopicWatchSnapshotMatch,
   peekDestructiveConfirmationByToken,
   consumeDestructiveConfirmation,
   createDestructiveConfirmation,
@@ -129,6 +183,8 @@ export type ConversationResult = {
 export type ConversationDependencies = {
   contextStore: ContextStore;
   interpretLanguageUnderstanding: typeof interpretLanguageUnderstanding;
+  /** Optional override used by offline tests to exercise AI arbitration with stubs instead of fake API keys. */
+  aiEnabled?: boolean;
   resolveIntent: typeof resolveIntent;
   getBrief: typeof getBrief;
   searchStoredNews: typeof searchStoredNews;
@@ -147,11 +203,15 @@ export type ConversationDependencies = {
   searchStoredDocuments: typeof searchStoredDocuments;
   deleteStoredDocument: typeof deleteStoredDocument;
   getStoredDocumentById: typeof getStoredDocumentById;
+  getStoredDocumentWithTextById: typeof getStoredDocumentWithTextById;
+  searchWithinDocument: typeof searchWithinDocument;
   askAi: typeof askAiWithFallback;
   loadPrompt: typeof loadPrompt;
   loadPlaybook: typeof loadPlaybook;
   startPlaybookExecution: typeof startPlaybookExecution;
   finishPlaybookExecution: typeof finishPlaybookExecution;
+  playbookRegistry?: readonly PlaybookRegistryEntry[];
+  capabilityManifest?: Readonly<Record<string, RuntimeCapabilitySpec>>;
   gatherSystemIntrospection: typeof gatherSystemIntrospection;
   acquireIntelligence: typeof acquireIntelligence;
   deepInvestigateUrl: typeof deepInvestigateUrl;
@@ -213,6 +273,9 @@ const defaultDependencies: ConversationDependencies = {
   searchStoredDocuments,
   deleteStoredDocument,
   getStoredDocumentById,
+  getStoredDocumentWithTextById: async (id) =>
+    isDatabaseConfigured ? getStoredDocumentWithTextById(id) : null,
+  searchWithinDocument,
   askAi: askAiWithFallback,
   loadPrompt,
   loadPlaybook,
@@ -223,6 +286,193 @@ const defaultDependencies: ConversationDependencies = {
   deepInvestigateUrl,
   saveStoredNewsBrief: persistStoredNewsList,
 };
+
+async function getPendingClarificationForChat(
+  store: ContextStore,
+  chatId: number,
+  now: Date
+): Promise<PendingClarificationRecord | null> {
+  try {
+    return store.getPendingClarification
+      ? await store.getPendingClarification(chatId, now)
+      : await defaultPendingClarificationStore.getActive(chatId, now);
+  } catch {
+    return null;
+  }
+}
+
+async function savePendingClarificationForChat(
+  store: ContextStore,
+  input: SavePendingClarificationInput
+): Promise<PendingClarificationRecord | null> {
+  try {
+    return store.savePendingClarification
+      ? await store.savePendingClarification(input)
+      : await defaultPendingClarificationStore.save(input);
+  } catch {
+    return null;
+  }
+}
+
+async function transitionPendingClarificationForChat(
+  store: ContextStore,
+  chatId: number,
+  id: string,
+  status: Exclude<PendingClarificationStatus, "active">,
+  now: Date
+): Promise<void> {
+  try {
+    if (store.transitionPendingClarification) {
+      await store.transitionPendingClarification(chatId, id, status, now);
+    } else {
+      await defaultPendingClarificationStore.transition(chatId, id, status, now);
+    }
+  } catch {
+    // Non-fatal state cleanup
+  }
+}
+
+async function cancelPendingClarificationsForChat(
+  store: ContextStore,
+  chatId: number,
+  now: Date
+): Promise<void> {
+  try {
+    if (store.cancelPendingClarifications) {
+      await store.cancelPendingClarifications(chatId, now);
+    } else {
+      await defaultPendingClarificationStore.cancelAllActive(chatId, now);
+    }
+  } catch {
+    // Non-fatal state cleanup
+  }
+}
+
+async function getRecentTurnsForChat(
+  store: ContextStore,
+  chatId: number,
+  limit = 6
+): Promise<ConversationTurnRecord[]> {
+  try {
+    return store.getRecentConversationTurns
+      ? await store.getRecentConversationTurns(chatId, limit)
+      : await listRecentConversationTurns(chatId, limit);
+  } catch {
+    return [];
+  }
+}
+
+async function recordTurnsSafely(
+  store: ContextStore,
+  chatId: number,
+  userText: string,
+  assistantText: string,
+  messageId?: number,
+  now = new Date()
+): Promise<void> {
+  if (isDatabaseConfigured) return;
+  try {
+    const recordFn = store.recordConversationTurn
+      ? (turn: ConversationTurnRecord) => store.recordConversationTurn!(chatId, turn)
+      : (turn: ConversationTurnRecord) => recordInMemoryTurn(chatId, turn);
+    await recordFn({
+      direction: "incoming",
+      text: userText,
+      messageId: messageId ?? null,
+      createdAt: now,
+    });
+    await recordFn({
+      direction: "outgoing",
+      text: assistantText,
+      messageId: null,
+      createdAt: new Date(now.getTime() + 1),
+    });
+  } catch {
+    // Non-fatal history mirror
+  }
+}
+
+function buildPendingReminderDraftPayload(
+  text: string,
+  parsed: ReturnType<typeof parseReminderRequest>
+): PendingReminderDraft {
+  const hourMatch = /\b(?:at\s+)?(1[0-2]|0?[1-9])(?::\d{2})?\b/i.exec(text);
+  const dayMatch = /\b(today|tonight|tomorrow|monday|mon|tuesday|tue|tues|wednesday|wed|thursday|thu|thur|thurs|friday|fri|saturday|sat|sunday|sun|20\d{2}-\d{2}-\d{2})\b/i.exec(
+    text
+  );
+  const hasMeridiemQuestion = Boolean(parsed.clarificationQuestion && /AM or \d{2}:00/i.test(parsed.clarificationQuestion));
+  const missingField: PendingReminderDraft["missingField"] = !parsed.title
+    ? "title"
+    : hasMeridiemQuestion
+      ? "meridiem"
+      : "schedule";
+  return {
+    title: parsed.title,
+    dateExpression: hasMeridiemQuestion ? (dayMatch?.[1] ?? null) : (parsed.dateExpression ?? dayMatch?.[1] ?? null),
+    recurrence: parsed.recurrence,
+    urgency: parsed.urgency,
+    notifyVia: parsed.notifyVia,
+    timeZone: parsed.timeZone,
+    missingField,
+    partialHour: hasMeridiemQuestion && hourMatch ? Number(hourMatch[1]) : null,
+  };
+}
+
+function extractInlineSectionQuery(text: string): string | null {
+  const m =
+    /\b(?:only|just)\s+(?:summari[sz]e|summarize|read|show|explain)\s+(?:the\s+)?(.+?)\s+(?:section|part|chapter)\b/i.exec(
+      text
+    ) ??
+    /\b(?:summari[sz]e|summarize|read|show|explain|focus\s+on)\s+(?:only\s+|just\s+)?(?:the\s+)?(.+?)\s+(?:section|part|chapter)\b/i.exec(
+      text
+    ) ??
+    /\b(?:what\s+(?:does|did)\s+(?:it|that|this|the\s+(?:document|file|pdf|docx))\s+say\s+about|say\s+about)\s+(.+?)[?.!]*$/i.exec(
+      text
+    );
+  const raw = m?.[1]?.replace(/[?.!]+$/g, "").replace(/^(?:the|only|just|my)\s+/i, "").trim();
+  return raw && raw.length >= 2 ? raw.slice(0, 120) : null;
+}
+
+async function summarizeDocumentPassages(params: {
+  deps: ConversationDependencies;
+  filename: string;
+  passages: string[];
+  sectionQuery: string | null;
+  stylePrefs: ConversationStylePreferences;
+}): Promise<string> {
+  const { deps, filename, passages, sectionQuery, stylePrefs } = params;
+  const heading = sectionQuery
+    ? `**📄 ${filename} · ${sectionQuery}**`
+    : `**📄 ${filename}**`;
+  const excerptBody = passages.join("\n\n").slice(0, 3500);
+  try {
+    const answer = await deps.askAi({
+      tier: "routine",
+      task: "conversation",
+      systemInstruction:
+        "You summarize stored user documents concisely and accurately using ONLY the provided document passages. Never invent numbers, facts, or sections not present in the excerpts.",
+      prompt: sectionQuery
+        ? `Summarize ONLY the "${sectionQuery}" content from stored document "${filename}" using these passages:\n\n${excerptBody}`
+        : `Summarize stored document "${filename}" concisely using these passages:\n\n${excerptBody}`,
+    });
+    if (answer?.text?.trim()) {
+      return applyStylePreferencesToText(
+        `${heading}\n\n${answer.text.trim().slice(0, 3300)}`,
+        stylePrefs
+      );
+    }
+  } catch {
+    // Deterministic passage fallback when AI models are offline/unavailable
+  }
+  const snippet = passages
+    .slice(0, 3)
+    .map((p) => p.replace(/\s+/g, " ").trim().slice(0, 450))
+    .join("\n\n");
+  return applyStylePreferencesToText(
+    `${heading}\n\n${snippet}\n\nℹ️ Summary is drawn directly from your stored document text.`,
+    stylePrefs
+  );
+}
 
 function isValidHttpUrl(url: string | null | undefined): boolean {
   return Boolean(url && /^https?:\/\//i.test(url));
@@ -283,6 +533,29 @@ export async function handleConversationMessage(
   const deps: ConversationDependencies = { ...defaultDependencies, ...overrides };
   const now = input.now ?? new Date();
   const originalText = input.text;
+
+  // 0. Bound input size deterministically before normalization, AI calls, or destructive routing.
+  if (typeof originalText !== "string" || originalText.length > MAX_CONVERSATION_INPUT_CHARS) {
+    const reply = `That message is too long to process safely (maximum ${MAX_CONVERSATION_INPUT_CHARS} characters). Please shorten it and try again.`;
+    return {
+      text: reply,
+      intent: buildBlockedIntent(),
+      playbookId: null,
+      playbookStatus: "input_rejected",
+      execution: null,
+      qualityChecks: [
+        evaluateCheck({
+          id: "input_size_bounded",
+          label: "Conversation input within safe character limit",
+          condition: false,
+          evidence: `Input length ${typeof originalText === "string" ? originalText.length : "invalid"} exceeded maximum ${MAX_CONVERSATION_INPUT_CHARS}`,
+          failOutcome: "failed",
+          humanReviewRequired: false,
+        }),
+      ],
+    };
+  }
+
   const language = normalizeLanguage(originalText);
   const normalizedText = language.normalized;
   const timeZone = config.OWNER_TIME_ZONE || "Africa/Lagos";
@@ -292,23 +565,108 @@ export async function handleConversationMessage(
   let intent: ResolvedIntent | null = null;
   let confirmedDestructiveAction: DestructiveAction | null = null;
   let confirmedTargetSnapshot: Record<string, unknown> = {};
-  if (isNegatedOperationalInstruction(normalizedText)) {
-    intent = resolvedIntentSchema.parse({
+  const operationalSafety = analyzeOperationalSafety(originalText);
+  const scopedExcludedReminderPositions =
+    operationalSafety.kind === "scoped_exclusion"
+      ? operationalSafety.scopedTarget?.excludedPositions ??
+        (operationalSafety.scopedTarget?.excludedPosition !== null &&
+        operationalSafety.scopedTarget?.excludedPosition !== undefined
+          ? [operationalSafety.scopedTarget.excludedPosition]
+          : [])
+      : [];
+  if (operationalSafety.kind === "explanatory") {
+    const reply = describeOperationalHowTo(normalizedText);
+    const explanatoryIntent = resolvedIntentSchema.parse({
       intent: "GENERAL_CONVERSATION",
       confidence: 1,
       needsClarification: false,
       recommendedPlaybookId: "general-conversation",
-      reason: "Negated instruction; the requested action was not executed",
+      reason: operationalSafety.reason ?? "Explanatory how-to question about an operational action",
+      source: "deterministic",
+    });
+    await deps.contextStore.upsert(input.chatId, {
+      lastIntent: explanatoryIntent.intent,
+      lastPlaybookId: null,
+      lastExecutionId: null,
+      lastTopic: null,
+      lastUserMessage: originalText,
+      lastAssistantMessage: reply,
+    });
+    return {
+      text: reply,
+      intent: explanatoryIntent,
+      playbookId: null,
+      playbookStatus: "explanatory",
+      execution: null,
+      qualityChecks: [
+        evaluateCheck({
+          id: "explanatory_question_safe",
+          label: "Explanatory question did not trigger operational action",
+          condition: true,
+          evidence: operationalSafety.reason ?? "Returned how-to explanation without issuing confirmation",
+        }),
+      ],
+    };
+  }
+  if (operationalSafety.kind === "negated" || operationalSafety.kind === "mixed_ambiguous") {
+    intent = resolvedIntentSchema.parse({
+      intent: "GENERAL_CONVERSATION",
+      confidence: 1,
+      needsClarification: operationalSafety.kind === "mixed_ambiguous",
+      clarificationQuestion:
+        operationalSafety.kind === "mixed_ambiguous"
+          ? operationalSafety.clarificationQuestion ??
+            "Please clarify the single exact item you want to act on, or confirm that no action should be taken."
+          : null,
+      recommendedPlaybookId: "general-conversation",
+      reason: operationalSafety.reason ?? "Negated or mixed-scope instruction; the requested action was not executed",
       source: "deterministic",
     });
   }
-  const confirmationMatch = /^confirm\s+([0-9a-f-]{36})$/i.exec(normalizedText);
-  if (confirmationMatch) {
+  const confirmationMatch =
+    /^confirm\s+([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i.exec(
+      normalizedText
+    );
+  const confirmedToken = confirmationMatch ? confirmationMatch[1]! : null;
+  const withoutLeadingBom = originalText.replace(/^\uFEFF+/, "").trimStart();
+  const hasInvisibleInConfirmLine =
+    /^confirm\b/i.test(withoutLeadingBom) && hasInvisibleUnicode(withoutLeadingBom);
+  const looksLikeMalformedConfirmToken =
+    /^confirm\s+(?:[0-9a-f\-]{8,}|[^\s]*[0-9a-f][^\s]*\-)/i.test(normalizedText) ||
+    (/^confirm\b/i.test(normalizedText) && hasCorruptedUuid(originalText)) ||
+    /^confirm\s+[\-]{8,}$/i.test(normalizedText.trim());
+  if (
+    (hasInvisibleInConfirmLine && /^confirm\s+[0-9a-f\-]+$/i.test(normalizedText.trim())) ||
+    (!confirmedToken && looksLikeMalformedConfirmToken)
+  ) {
+    const reply = "That confirmation refers to a malformed token. No action was taken.";
+    await deps.contextStore.upsert(input.chatId, {
+      lastUserMessage: originalText,
+      lastAssistantMessage: reply,
+    });
+    return {
+      text: reply,
+      intent: buildBlockedIntent(),
+      playbookId: null,
+      playbookStatus: "confirmation_invalid",
+      execution: null,
+      qualityChecks: [
+        evaluateCheck({
+          id: "destructive_confirmation_verified",
+          label: "Destructive confirmation verified",
+          condition: false,
+          evidence: "Malformed confirmation token rejected before AI arbitration",
+          failOutcome: "failed",
+        }),
+      ],
+    };
+  }
+  if (confirmedToken) {
     let confirmation: Awaited<ReturnType<typeof peekDestructiveConfirmationByToken>>;
     try {
       confirmation = await peekDestructiveConfirmationByToken({
         chatId: input.chatId,
-        token: confirmationMatch[1]!,
+        token: confirmedToken,
         now,
       });
     } catch (error) {
@@ -337,39 +695,68 @@ export async function handleConversationMessage(
     }
     if (confirmation.status === "confirmed") {
       const record = confirmation.confirmation;
+      const candidateIntent =
+        record.action === "delete_document"
+          ? {
+              intent: "DELETE_DOCUMENT",
+              confidence: 1,
+              documentReference: { documentId: record.targetId, query: null, refersToPrevious: false },
+              needsClarification: false,
+              recommendedPlaybookId: "document-intelligence",
+              reason: "Explicit owner confirmation for exact document target",
+              source: "deterministic",
+            }
+          : record.action === "cancel_reminder"
+            ? {
+                intent: "CANCEL_REMINDER",
+                confidence: 1,
+                reminderReference: { reminderId: record.targetId, query: null, position: null, refersToPrevious: false },
+                needsClarification: false,
+                recommendedPlaybookId: "reminder-management",
+                reason: "Explicit owner confirmation for exact reminder target",
+                source: "deterministic",
+              }
+            : {
+                intent: "REMOVE_TOPIC_WATCH",
+                confidence: 1,
+                watchName: record.targetId,
+                needsClarification: false,
+                recommendedPlaybookId: "topic-monitoring",
+                reason: "Explicit owner confirmation for exact topic watch target",
+                source: "deterministic",
+              };
+      const confirmationTargetValid =
+        record.action === "remove_topic_watch"
+          ? isValidTopicWatchId(record.targetId)
+          : true;
+      const parsedConfirmationIntent = resolvedIntentSchema.safeParse(candidateIntent);
+      if (!confirmationTargetValid || !parsedConfirmationIntent.success) {
+        const reply = "That confirmation refers to a malformed target identifier. No action was taken.";
+        await deps.contextStore.upsert(input.chatId, {
+          lastUserMessage: originalText,
+          lastAssistantMessage: reply,
+        });
+        return {
+          text: reply,
+          intent: buildBlockedIntent(),
+          playbookId: null,
+          playbookStatus: "confirmation_failed",
+          execution: null,
+          qualityChecks: [
+            evaluateCheck({
+              id: "destructive_confirmation_verified",
+              label: "Destructive confirmation target validated",
+              condition: false,
+              evidence: "Confirmation target failed strict schema validation",
+              failOutcome: "failed",
+              humanReviewRequired: true,
+            }),
+          ],
+        };
+      }
       confirmedDestructiveAction = record.action;
       confirmedTargetSnapshot = record.targetSnapshot;
-      if (record.action === "delete_document") {
-        intent = resolvedIntentSchema.parse({
-          intent: "DELETE_DOCUMENT",
-          confidence: 1,
-          documentReference: { documentId: record.targetId, query: null, refersToPrevious: false },
-          needsClarification: false,
-          recommendedPlaybookId: "document-intelligence",
-          reason: "Explicit owner confirmation for exact document target",
-          source: "deterministic",
-        });
-      } else if (record.action === "cancel_reminder") {
-        intent = resolvedIntentSchema.parse({
-          intent: "CANCEL_REMINDER",
-          confidence: 1,
-          reminderReference: { reminderId: record.targetId, query: null, position: null, refersToPrevious: false },
-          needsClarification: false,
-          recommendedPlaybookId: "reminder-management",
-          reason: "Explicit owner confirmation for exact reminder target",
-          source: "deterministic",
-        });
-      } else {
-        intent = resolvedIntentSchema.parse({
-          intent: "REMOVE_TOPIC_WATCH",
-          confidence: 1,
-          watchName: record.targetId,
-          needsClarification: false,
-          recommendedPlaybookId: "topic-monitoring",
-          reason: "Explicit owner confirmation for exact topic watch target",
-          source: "deterministic",
-        });
-      }
+      intent = parsedConfirmationIntent.data;
     } else {
       const reply = confirmation.status === "expired"
         ? "That destructive-action confirmation has expired. Start the request again."
@@ -407,42 +794,584 @@ export async function handleConversationMessage(
   const recentContexts = deps.contextStore.listRecentMessageContexts
     ? await deps.contextStore.listRecentMessageContexts(input.chatId, 4)
     : [];
-  const hasRecentListContext = recentContexts.some((c) => c.items.length > 0 && c.contextType !== "watch_list");
+  const hasRecentListContext = recentContexts.some(
+    (c) =>
+      c.items.length > 0 &&
+      c.contextType !== "watch_list" &&
+      c.contextType !== "document_results" &&
+      c.contextType !== "reminder_list"
+  );
   const repliedEntityType = repliedMessageContext
-    ? "message_context"
+    ? repliedMessageContext.contextType === "document_results" ||
+      repliedMessageContext.contextType === "reminder_list"
+      ? repliedMessageContext.contextType
+      : "message_context"
     : input.repliedEntity?.entityType ?? null;
 
   const stylePrefs: ConversationStylePreferences = ctxRecord?.stylePreferences ?? {};
+  let pendingClarification = await getPendingClarificationForChat(
+    deps.contextStore,
+    input.chatId,
+    now
+  );
+  const recentTurns = await getRecentTurnsForChat(deps.contextStore, input.chatId, 6);
+  let pendingResolvedReminderInput: string | null = null;
+  let pendingResolvedUpdateSchedule: string | null = null;
+
+  if (confirmedDestructiveAction && pendingClarification) {
+    await cancelPendingClarificationsForChat(deps.contextStore, input.chatId, now);
+    pendingClarification = null;
+  }
+
+  // 1b. Pending clarification continuation with strict explicit-reply precedence (C-03..C-06).
+  const hasExplicitDifferentReply = Boolean(
+    pendingClarification &&
+      input.repliedToMessageId != null &&
+      (repliedMessageContext != null || input.repliedEntity != null || input.repliedText != null) &&
+      (pendingClarification.repliedToMessageId === null ||
+        input.repliedToMessageId !== pendingClarification.repliedToMessageId)
+  );
+  if (
+    !confirmedToken &&
+    pendingClarification &&
+    !hasExplicitDifferentReply &&
+    isPendingCancellationMessage(normalizedText)
+  ) {
+    await transitionPendingClarificationForChat(
+      deps.contextStore,
+      input.chatId,
+      pendingClarification.id,
+      "cancelled",
+      now
+    );
+    const reply = applyStylePreferencesToText(
+      "Okay, I've cancelled that pending request. What would you like to do next?",
+      stylePrefs
+    );
+    const cancelledIntent = resolvedIntentSchema.parse({
+      intent: "GENERAL_CONVERSATION",
+      confidence: 1,
+      recommendedPlaybookId: "general-conversation",
+      reason: "User explicitly cancelled active pending clarification",
+      source: "deterministic",
+    });
+    await deps.contextStore.upsert(input.chatId, {
+      lastIntent: cancelledIntent.intent,
+      lastPlaybookId: null,
+      lastExecutionId: null,
+      lastUserMessage: originalText,
+      lastAssistantMessage: reply,
+    });
+    await recordTurnsSafely(deps.contextStore, input.chatId, originalText, reply, input.messageId, now);
+    return {
+      text: reply,
+      intent: cancelledIntent,
+      playbookId: null,
+      playbookStatus: "clarification_cancelled",
+      execution: null,
+      qualityChecks: [
+        evaluateCheck({
+          id: "pending_clarification_cancelled",
+          label: "Pending clarification cancelled cleanly",
+          condition: true,
+          evidence: `Cancelled pending ${pendingClarification.kind} state on owner request`,
+        }),
+      ],
+    };
+  }
+  if (!intent && !confirmedToken && pendingClarification) {
+    if (hasExplicitDifferentReply) {
+      await transitionPendingClarificationForChat(
+        deps.contextStore,
+        input.chatId,
+        pendingClarification.id,
+        "cancelled",
+        now
+      );
+      pendingClarification = null;
+    } else if (isFreshUnrelatedCommand(normalizedText)) {
+      await cancelPendingClarificationsForChat(
+        deps.contextStore,
+        input.chatId,
+        now
+      );
+      pendingClarification = null;
+    } else if (pendingClarification.kind === "create_reminder") {
+      const startsNewReminderCommand =
+        /^\s*(?:remind\s+me|set\s+(?:a|an)\s+(?:urgent\s+)?(?:daily|weekly|monthly)?\s*reminder|add\s+(?:a|an|urgent)?\s*reminder)\b/i.test(
+          normalizedText
+        );
+      if (startsNewReminderCommand) {
+        await transitionPendingClarificationForChat(
+          deps.contextStore,
+          input.chatId,
+          pendingClarification.id,
+          "cancelled",
+          now
+        );
+        pendingClarification = null;
+      } else {
+        const draft = pendingClarification.payload as PendingReminderDraft;
+        const looksRelevant =
+          draft.missingField === "title"
+            ? !normalizedText.trim().endsWith("?")
+            : isLikelyScheduleFragment(normalizedText) ||
+              /^(?:am|pm|morning|evening|night|noon|midnight)$/i.test(normalizedText.trim());
+        const merged = looksRelevant
+          ? buildMergedReminderTextFromPending(draft, normalizedText)
+          : null;
+        if (merged) {
+          const parsedMerged = parseReminderRequest(merged, {
+            now,
+            defaultTimeZone: draft.timeZone || timeZone,
+          });
+          if (!parsedMerged.ambiguous && parsedMerged.dueAt && parsedMerged.title) {
+            await transitionPendingClarificationForChat(
+              deps.contextStore,
+              input.chatId,
+              pendingClarification.id,
+              "resolved",
+              now
+            );
+            pendingResolvedReminderInput = merged;
+            intent = resolvedIntentSchema.parse({
+              intent: "CREATE_REMINDER",
+              confidence: 0.96,
+              topic: merged.slice(0, 160),
+              recommendedPlaybookId: "reminder-management",
+              reason: "Completed pending reminder clarification",
+              source: "deterministic",
+            });
+            pendingClarification = null;
+          } else {
+            const nextDraft = buildPendingReminderDraftPayload(merged, parsedMerged);
+            const followQuestion = formatClarificationQuestion(
+              parsedMerged.clarificationQuestion ?? "When should I remind you?",
+              stylePrefs
+            );
+            await savePendingClarificationForChat(deps.contextStore, {
+              chatId: input.chatId,
+              kind: "create_reminder",
+              originalIntent: "CREATE_REMINDER",
+              originalMessage: pendingClarification.originalMessage,
+              promptText: followQuestion,
+              payload: nextDraft as Record<string, unknown>,
+              repliedToMessageId: input.messageId ?? null,
+              now,
+            });
+            const refineIntent = resolvedIntentSchema.parse({
+              intent: "CREATE_REMINDER",
+              confidence: 0.9,
+              topic: merged.slice(0, 160),
+              needsClarification: true,
+              clarificationQuestion: followQuestion,
+              recommendedPlaybookId: "reminder-management",
+              reason: "Pending reminder still needs schedule clarification",
+              source: "deterministic",
+            });
+            await deps.contextStore.upsert(input.chatId, {
+              lastIntent: refineIntent.intent,
+              lastUserMessage: originalText,
+              lastAssistantMessage: followQuestion,
+            });
+            await recordTurnsSafely(
+              deps.contextStore,
+              input.chatId,
+              originalText,
+              followQuestion,
+              input.messageId,
+              now
+            );
+            return {
+              text: followQuestion,
+              intent: refineIntent,
+              playbookId: null,
+              playbookStatus: "clarification",
+              execution: null,
+              qualityChecks: [
+                evaluateCheck({
+                  id: "clarification_requested",
+                  label: "Pending reminder refined clarification",
+                  condition: true,
+                  evidence: "Requested remaining schedule precision before creating reminder",
+                }),
+              ],
+            };
+          }
+        } else {
+          await transitionPendingClarificationForChat(
+            deps.contextStore,
+            input.chatId,
+            pendingClarification.id,
+            "cancelled",
+            now
+          );
+          pendingClarification = null;
+        }
+      }
+    } else if (pendingClarification.kind === "update_reminder") {
+      const reminderId =
+        typeof pendingClarification.payload.reminderId === "string"
+          ? pendingClarification.payload.reminderId
+          : null;
+      const draftTz =
+        typeof pendingClarification.payload.timeZone === "string"
+          ? pendingClarification.payload.timeZone
+          : timeZone;
+      const looksSchedule =
+        isLikelyScheduleFragment(normalizedText) ||
+        /^(?:am|pm|morning|evening|night|noon|midnight)$/i.test(normalizedText.trim());
+      if (reminderId && looksSchedule) {
+        const partialSchedule =
+          typeof pendingClarification.payload.partialSchedule === "string"
+            ? pendingClarification.payload.partialSchedule
+            : null;
+        const pendingTitle =
+          typeof pendingClarification.payload.pendingTitle === "string"
+            ? pendingClarification.payload.pendingTitle
+            : undefined;
+        const scheduleCandidate =
+          partialSchedule &&
+          /^(?:am|pm|morning|evening|night|noon|midnight|in the morning|in the afternoon|in the evening|at night)$/i.test(
+            normalizedText.trim()
+          )
+            ? `${partialSchedule} ${normalizedText}`
+            : pendingTitle
+              ? `rename reminder to ${pendingTitle} ${normalizedText}`
+              : normalizedText;
+        const parsedUpdate = parseReminderRequest(scheduleCandidate, {
+          now,
+          defaultTimeZone: draftTz,
+        });
+        const isMeridiemAmbiguous = Boolean(
+          parsedUpdate.clarificationQuestion &&
+            /AM or \d{2}:00/i.test(parsedUpdate.clarificationQuestion)
+        );
+        if (parsedUpdate.dueAt && !isMeridiemAmbiguous) {
+          await transitionPendingClarificationForChat(
+            deps.contextStore,
+            input.chatId,
+            pendingClarification.id,
+            "resolved",
+            now
+          );
+          pendingResolvedUpdateSchedule = scheduleCandidate;
+          intent = resolvedIntentSchema.parse({
+            intent: "UPDATE_REMINDER",
+            confidence: 0.95,
+            topic: scheduleCandidate.slice(0, 160),
+            reminderReference: {
+              reminderId,
+              query: null,
+              position: null,
+              refersToPrevious: false,
+            },
+            recommendedPlaybookId: "reminder-management",
+            reason: "Completed pending reminder update schedule",
+            source: "deterministic",
+          });
+          pendingClarification = null;
+        } else if (isMeridiemAmbiguous && parsedUpdate.clarificationQuestion) {
+          const followQuestion = formatClarificationQuestion(
+            parsedUpdate.clarificationQuestion,
+            stylePrefs
+          );
+          await savePendingClarificationForChat(deps.contextStore, {
+            chatId: input.chatId,
+            kind: "update_reminder",
+            originalIntent: "UPDATE_REMINDER",
+            originalMessage: pendingClarification.originalMessage,
+            promptText: followQuestion,
+            payload: {
+              ...pendingClarification.payload,
+              reminderId,
+              timeZone: draftTz,
+              partialSchedule: scheduleCandidate,
+            },
+            repliedToMessageId: input.messageId ?? null,
+            now,
+          });
+          const refineIntent = resolvedIntentSchema.parse({
+            intent: "UPDATE_REMINDER",
+            confidence: 0.9,
+            topic: scheduleCandidate.slice(0, 160),
+            reminderReference: {
+              reminderId,
+              query: null,
+              position: null,
+              refersToPrevious: false,
+            },
+            needsClarification: true,
+            clarificationQuestion: followQuestion,
+            recommendedPlaybookId: "reminder-management",
+            reason: "Pending reminder update still needs AM/PM clarification",
+            source: "deterministic",
+          });
+          await deps.contextStore.upsert(input.chatId, {
+            lastIntent: refineIntent.intent,
+            lastUserMessage: originalText,
+            lastAssistantMessage: followQuestion,
+          });
+          await recordTurnsSafely(
+            deps.contextStore,
+            input.chatId,
+            originalText,
+            followQuestion,
+            input.messageId,
+            now
+          );
+          return {
+            text: followQuestion,
+            intent: refineIntent,
+            playbookId: null,
+            playbookStatus: "clarification",
+            execution: null,
+            qualityChecks: [
+              evaluateCheck({
+                id: "clarification_requested",
+                label: "Pending reminder update AM/PM clarification",
+                condition: true,
+                evidence: "Requested AM/PM precision before updating reminder schedule",
+              }),
+            ],
+          };
+        }
+      } else {
+        await transitionPendingClarificationForChat(
+          deps.contextStore,
+          input.chatId,
+          pendingClarification.id,
+          "cancelled",
+          now
+        );
+        pendingClarification = null;
+      }
+    } else if (
+      pendingClarification.kind === "document_disambiguation" ||
+      pendingClarification.kind === "search_documents"
+    ) {
+      const rawCandidates = Array.isArray(pendingClarification.payload.candidates)
+        ? (pendingClarification.payload.candidates as DocumentCandidateSummary[])
+        : [];
+      const inlineSection = extractInlineSectionQuery(normalizedText);
+      const matched = resolveDocumentCandidateFromReply(rawCandidates, normalizedText);
+      if (matched) {
+        await transitionPendingClarificationForChat(
+          deps.contextStore,
+          input.chatId,
+          pendingClarification.id,
+          "resolved",
+          now
+        );
+        intent = resolvedIntentSchema.parse({
+          intent: "SEARCH_DOCUMENTS",
+          confidence: 0.95,
+          documentReference: {
+            documentId: matched.id,
+            query: null,
+            position: matched.position,
+            sectionQuery: inlineSection,
+            refersToPrevious: false,
+          },
+          recommendedPlaybookId: "document-intelligence",
+          reason: `Resolved pending document selection #${matched.position} (${matched.filename})`,
+          source: "deterministic",
+        });
+        pendingClarification = null;
+      } else if (inlineSection && ctxRecord?.lastDocumentId) {
+        await transitionPendingClarificationForChat(
+          deps.contextStore,
+          input.chatId,
+          pendingClarification.id,
+          "resolved",
+          now
+        );
+        intent = resolvedIntentSchema.parse({
+          intent: "SEARCH_DOCUMENTS",
+          confidence: 0.94,
+          documentReference: {
+            documentId: ctxRecord.lastDocumentId,
+            query: null,
+            sectionQuery: inlineSection,
+            refersToPrevious: true,
+          },
+          recommendedPlaybookId: "document-intelligence",
+          reason: "Refined active document summary to requested section",
+          source: "deterministic",
+        });
+        pendingClarification = null;
+      } else if (
+        rawCandidates.length > 1 &&
+        extractMultiSelectionIndices(normalizedText, rawCandidates.length).length > 1
+      ) {
+        const question = formatClarificationQuestion(
+          `Please choose one document at a time (1–${rawCandidates.length}): ${rawCandidates
+            .map((c) => `${c.position}. ${c.filename}`)
+            .join(", ")}.`,
+          stylePrefs
+        );
+        const docClarifyIntent = resolvedIntentSchema.parse({
+          intent: "SEARCH_DOCUMENTS",
+          confidence: 0.85,
+          needsClarification: true,
+          clarificationQuestion: question,
+          recommendedPlaybookId: "document-intelligence",
+          reason: "Multiple documents selected; asked for a single choice",
+          source: "deterministic",
+        });
+        await deps.contextStore.upsert(input.chatId, {
+          lastIntent: docClarifyIntent.intent,
+          lastUserMessage: originalText,
+          lastAssistantMessage: question,
+        });
+        await recordTurnsSafely(deps.contextStore, input.chatId, originalText, question, input.messageId, now);
+        return {
+          text: question,
+          intent: docClarifyIntent,
+          playbookId: null,
+          playbookStatus: "clarification",
+          execution: null,
+          qualityChecks: [
+            evaluateCheck({
+              id: "clarification_requested",
+              label: "Asked single document selection",
+              condition: true,
+              evidence: "Requested specific document index instead of guessing",
+            }),
+          ],
+        };
+      } else {
+        await transitionPendingClarificationForChat(
+          deps.contextStore,
+          input.chatId,
+          pendingClarification.id,
+          "cancelled",
+          now
+        );
+        pendingClarification = null;
+      }
+    } else if (pendingClarification.kind === "story_disambiguation") {
+      const ordinal = extractOrdinalSelection(normalizedText);
+      const briefId =
+        typeof pendingClarification.payload.briefId === "string"
+          ? pendingClarification.payload.briefId
+          : null;
+      if (ordinal !== null && briefId) {
+        const targetIntent =
+          pendingClarification.originalIntent === "GET_STORY_LINK"
+            ? "GET_STORY_LINK"
+            : "EXPLAIN_STORY";
+        await transitionPendingClarificationForChat(
+          deps.contextStore,
+          input.chatId,
+          pendingClarification.id,
+          "resolved",
+          now
+        );
+        intent = resolvedIntentSchema.parse({
+          intent: targetIntent,
+          confidence: 0.94,
+          storyReference: {
+            itemNumber: ordinal,
+            allItems: false,
+            refersToPrevious: false,
+          },
+          recommendedPlaybookId: "news-intelligence",
+          reason: `Resolved pending story disambiguation #${ordinal}`,
+          source: "deterministic",
+        });
+        pendingClarification = null;
+      } else {
+        await transitionPendingClarificationForChat(
+          deps.contextStore,
+          input.chatId,
+          pendingClarification.id,
+          "cancelled",
+          now
+        );
+        pendingClarification = null;
+      }
+    }
+  }
 
   // 2. AI interpretation is the first semantic stage for natural-language messages.
   // The deterministic resolver remains a safety fallback and backend validation aid.
+  const boundedHistory = buildBoundedConversationContext({
+    currentMessage: normalizedText,
+    lastUserMessage: ctxRecord?.lastUserMessage ?? null,
+    lastAssistantMessage: ctxRecord?.lastAssistantMessage ?? null,
+    lastTopic: ctxRecord?.lastTopic ?? null,
+    lastStoryPosition: ctxRecord?.lastStoryPosition ?? null,
+    lastStoryTitle: ctxRecord?.lastStoryTitle ?? null,
+    lastDocumentFilename: ctxRecord?.lastDocumentFilename ?? null,
+    lastDocumentId: ctxRecord?.lastDocumentId ?? null,
+    lastReminderTitle: ctxRecord?.lastReminderTitle ?? null,
+    repliedMessageContext,
+    repliedText: input.repliedText ?? null,
+    recentTurns,
+    pendingClarification,
+  });
+
   let aiInterpretation: Awaited<ReturnType<typeof interpretLanguageUnderstanding>> = null;
   let aiInterpretationAttempted = false;
-  if (!intent && isGeminiConfigured) {
+  let aiInterpretationFailed = false;
+  const redactDiagnosticError = (error: unknown): string => {
+    const name = error instanceof Error && error.name ? error.name : "Error";
+    const rawMsg = error instanceof Error ? error.message : String(error ?? "unknown error");
+    const redacted = rawMsg
+      .replace(/postgres(?:ql)?:\/\/\S+/gi, "[redacted-db-url]")
+      .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, "Bearer [redacted]")
+      .replace(/\b(?:sk-[A-Za-z0-9_\-]{10,}|AIza[0-9A-Za-z_\-]{10,}|re_[A-Za-z0-9_]{10,})\b/g, "[redacted-key]")
+      .replace(/\b\d{6,}:[A-Za-z0-9_\-]{20,}\b/g, "[redacted-bot-token]")
+      .slice(0, 200);
+    return `${name}: ${redacted}`;
+  };
+  const aiAvailable = deps.aiEnabled ?? (isAnyAiConfigured || isGeminiConfigured);
+  if (!intent && aiAvailable) {
     aiInterpretationAttempted = true;
-    const boundedContext = [
-      ctxRecord?.lastUserMessage ? `Previous user message: ${ctxRecord.lastUserMessage.slice(0, 500)}` : null,
-      ctxRecord?.lastAssistantMessage ? `Previous assistant message: ${ctxRecord.lastAssistantMessage.slice(0, 500)}` : null,
-      ctxRecord?.lastStoryTitle ? `Active story: #${ctxRecord.lastStoryPosition ?? "?"} ${ctxRecord.lastStoryTitle}` : null,
-      repliedMessageContext?.items.length
-        ? `Replied result items: ${repliedMessageContext.items.map((item) => `#${item.position} ${item.title}`).join("; ").slice(0, 1000)}`
-        : null,
-      input.repliedText ? `Replied text: ${input.repliedText.slice(0, 500)}` : null,
-    ].filter(Boolean).join("\n");
-    aiInterpretation = await deps.interpretLanguageUnderstanding({
-      text: originalText,
-      boundedContext,
-    });
+    try {
+      const rawResult = await deps.interpretLanguageUnderstanding({
+        text: originalText,
+        boundedContext: boundedHistory.summary || "none",
+      });
+      if (rawResult === null || rawResult === undefined) {
+        aiInterpretation = null;
+      } else if (typeof rawResult === "object" && "interpretation" in rawResult) {
+        aiInterpretation = rawResult;
+      } else {
+        aiInterpretation = null;
+        aiInterpretationFailed = true;
+        console.warn("[conversation-service] AI interpretation returned malformed envelope");
+      }
+    } catch (error) {
+      aiInterpretation = null;
+      aiInterpretationFailed = true;
+      console.warn(
+        "[conversation-service] AI interpretation failed:",
+        redactDiagnosticError(error)
+      );
+    }
   }
 
   const intentContext = {
     hasRecentBrief: Boolean(ctxRecord?.lastBriefId || repliedBriefId || hasRecentListContext),
     hasActiveStory: Boolean(
       (ctxRecord?.lastStoryPosition && ctxRecord?.lastBriefId) ||
-      (repliedMessageContext?.items.length === 1) ||
+      (repliedMessageContext?.items.length === 1 &&
+        repliedMessageContext.contextType !== "document_results" &&
+        repliedMessageContext.contextType !== "reminder_list") ||
       recentContexts.some((c) => (c.contextType === "story_explanation" || c.contextType === "link_response") && c.items.length === 1)
     ),
-    hasRecentDocument: Boolean(ctxRecord?.lastDocumentId),
+    hasRecentDocument: Boolean(
+      ctxRecord?.lastDocumentId ||
+      repliedMessageContext?.contextType === "document_results" ||
+      recentContexts.some((c) => c.contextType === "document_results" && c.items.length > 0)
+    ),
+    hasRecentReminder: Boolean(
+      ctxRecord?.lastReminderId ||
+      repliedMessageContext?.contextType === "reminder_list" ||
+      recentContexts.some((c) => c.contextType === "reminder_list" && c.items.length > 0)
+    ),
     isReply: Boolean(input.repliedToMessageId),
     repliedEntityType,
     repliedText: input.repliedText ?? null,
@@ -456,8 +1385,31 @@ export async function handleConversationMessage(
   const deterministicSafety =
     intent ??
     resolveIntentDeterministic(normalizedText, intentContext);
-  const deterministicFallback =
-    intent ? intent : await deps.resolveIntent(normalizedText, intentContext);
+  // Prevent duplicate LLM calls: when AI-first interpretation was already attempted,
+  // do not fire a second legacy LLM classification call inside resolveIntent().
+  let deterministicFallback: ResolvedIntent;
+  if (intent) {
+    deterministicFallback = intent;
+  } else if (aiInterpretationFailed) {
+    deterministicFallback = controlledInterpretationFallback(
+      "AI interpretation encountered an unexpected provider or response error"
+    );
+  } else {
+    try {
+      deterministicFallback = await deps.resolveIntent(normalizedText, {
+        ...intentContext,
+        ...(aiInterpretationAttempted ? { allowLlm: false } : {}),
+      });
+    } catch (error) {
+      console.warn(
+        "[conversation-service] Fallback intent resolution failed:",
+        redactDiagnosticError(error)
+      );
+      deterministicFallback = controlledInterpretationFallback(
+        "Fallback intent resolution failed safely"
+      );
+    }
+  }
   if (!intent) {
     if (aiInterpretation) {
       try {
@@ -470,6 +1422,12 @@ export async function handleConversationMessage(
             deterministic: deterministicSafety,
             ai: aiResolved,
             originalText: originalText,
+            interpretationMeta: {
+              isNegated: aiInterpretation.interpretation.isNegated,
+              isExplanatoryQuestion: aiInterpretation.interpretation.isExplanatoryQuestion,
+              communicativePurpose: aiInterpretation.interpretation.communicativePurpose,
+              requiresClarification: aiInterpretation.interpretation.requiresClarification,
+            },
           });
         } else {
           intent = aiResolved;
@@ -477,12 +1435,16 @@ export async function handleConversationMessage(
       } catch (error) {
         intent = controlledInterpretationFallback(
           error instanceof Error
-            ? `Malformed AI interpretation: ${error.message.slice(0, 300)}`
+            ? `Malformed AI interpretation: ${redactDiagnosticError(error)}`
             : "Malformed AI interpretation"
         );
       }
     } else {
-      if (
+      if (aiInterpretationFailed) {
+        intent = controlledInterpretationFallback(
+          "AI interpretation failed unexpectedly; no action was executed"
+        );
+      } else if (
         aiInterpretationAttempted &&
         isDestructiveIntent(deterministicSafety?.intent ?? "GENERAL_CONVERSATION")
       ) {
@@ -497,7 +1459,63 @@ export async function handleConversationMessage(
 
   // 3. Clarification required before running any operational workflow.
   if (intent.needsClarification && intent.clarificationQuestion) {
-    const clarificationText = formatClarificationQuestion(intent.clarificationQuestion, stylePrefs);
+    let clarificationQuestionText = intent.clarificationQuestion;
+    if (intent.intent === "CREATE_REMINDER") {
+      const parsedDraft = parseReminderRequest(normalizedText, {
+        now,
+        defaultTimeZone: timeZone,
+      });
+      clarificationQuestionText =
+        parsedDraft.clarificationQuestion ?? intent.clarificationQuestion;
+      const clarificationFormatted = formatClarificationQuestion(
+        clarificationQuestionText,
+        stylePrefs
+      );
+      const draftPayload = buildPendingReminderDraftPayload(normalizedText, parsedDraft);
+      await savePendingClarificationForChat(deps.contextStore, {
+        chatId: input.chatId,
+        kind: "create_reminder",
+        originalIntent: "CREATE_REMINDER",
+        originalMessage: originalText,
+        promptText: clarificationFormatted,
+        payload: draftPayload as Record<string, unknown>,
+        repliedToMessageId: input.messageId ?? null,
+        now,
+      });
+      await deps.contextStore.upsert(input.chatId, {
+        lastIntent: intent.intent,
+        lastPlaybookId: null,
+        lastExecutionId: null,
+        lastTopic: null,
+        lastUserMessage: originalText,
+        lastAssistantMessage: clarificationFormatted,
+      });
+      await recordTurnsSafely(
+        deps.contextStore,
+        input.chatId,
+        originalText,
+        clarificationFormatted,
+        input.messageId,
+        now
+      );
+      return {
+        text: clarificationFormatted,
+        intent,
+        playbookId: null,
+        playbookStatus: "clarification",
+        execution: null,
+        qualityChecks: [
+          evaluateCheck({
+            id: "clarification_requested",
+            label: "Ambiguous request clarified",
+            condition: true,
+            evidence: intent.reason || "Asked focused clarification question instead of guessing",
+          }),
+        ],
+      };
+    }
+
+    const clarificationText = formatClarificationQuestion(clarificationQuestionText, stylePrefs);
     await deps.contextStore.upsert(input.chatId, {
       lastIntent: intent.intent,
       lastPlaybookId: null,
@@ -506,6 +1524,14 @@ export async function handleConversationMessage(
       lastUserMessage: originalText,
       lastAssistantMessage: clarificationText,
     });
+    await recordTurnsSafely(
+      deps.contextStore,
+      input.chatId,
+      originalText,
+      clarificationText,
+      input.messageId,
+      now
+    );
     return {
       text: clarificationText,
       intent,
@@ -536,6 +1562,7 @@ export async function handleConversationMessage(
       lastUserMessage: originalText,
       lastAssistantMessage: reply,
     });
+    await recordTurnsSafely(deps.contextStore, input.chatId, originalText, reply, input.messageId, now);
     return {
       text: reply,
       intent,
@@ -561,11 +1588,7 @@ export async function handleConversationMessage(
       const task = await deps.loadPrompt("answer-chat-message", {
         current_time: describeNow(now),
         message: originalText.slice(0, 2000),
-        replied_text: [
-          ctxRecord?.lastUserMessage ? `Previous user message: ${ctxRecord.lastUserMessage.slice(0, 300)}` : null,
-          ctxRecord?.lastAssistantMessage ? `Previous assistant message: ${ctxRecord.lastAssistantMessage.slice(0, 500)}` : null,
-          input.repliedText ? `Replied-to message: ${input.repliedText.slice(0, 500)}` : null,
-        ].filter(Boolean).join("\n") || "none",
+        replied_text: boundedHistory.summary || "none",
       });
       const answer = await deps.askAi({
         tier: "routine",
@@ -587,6 +1610,7 @@ export async function handleConversationMessage(
       lastUserMessage: originalText,
       lastAssistantMessage: reply,
     });
+    await recordTurnsSafely(deps.contextStore, input.chatId, originalText, reply, input.messageId, now);
     return {
       text: reply,
       intent,
@@ -604,11 +1628,21 @@ export async function handleConversationMessage(
     };
   }
 
-  // 5. Resolve playbook against strict typed registry (never execute planned/unregistered).
-  const resolution = resolvePlaybookForIntent(intent.intent, intent.recommendedPlaybookId);
+  // 5. Resolve playbook against strict typed registry (never execute planned/unregistered/ambiguous).
+  const resolution = resolvePlaybookForIntent(
+    intent.intent,
+    intent.recommendedPlaybookId,
+    deps.playbookRegistry ?? PLAYBOOK_REGISTRY
+  );
   if (!resolution.executable) {
-    const name = resolution.playbook?.name ?? "that capability";
-    const reply = describePlannedCapability(name, intent.topic);
+    const reply =
+      resolution.status === "ambiguous"
+        ? `I found multiple conflicting playbooks for that request and paused rather than guessing. Please clarify what you'd like me to do.`
+        : describePlannedCapability(resolution.playbook?.name ?? "that capability", intent.topic);
+    const rejectedNote =
+      resolution.rejectedRecommendations.length > 0
+        ? ` | Rejected: ${resolution.rejectedRecommendations.map((r) => `${r.playbookId} (${r.reason})`).join("; ")}`
+        : "";
     await deps.contextStore.upsert(input.chatId, {
       lastIntent: intent.intent,
       lastPlaybookId: resolution.playbook?.id ?? null,
@@ -624,10 +1658,14 @@ export async function handleConversationMessage(
       execution: null,
       qualityChecks: [
         evaluateCheck({
-          id: "planned_playbook_blocked",
-          label: "Planned playbook rejected from execution",
-          condition: true,
-          evidence: resolution.reason,
+          id: resolution.status === "ambiguous" ? "playbook_selection_ambiguous" : "planned_playbook_blocked",
+          label:
+            resolution.status === "ambiguous"
+              ? "Ambiguous playbook selection blocked"
+              : "Planned playbook rejected from execution",
+          condition: resolution.status !== "ambiguous",
+          evidence: `${resolution.reason}${rejectedNote}`,
+          failOutcome: "needs_review",
         }),
       ],
     };
@@ -635,10 +1673,14 @@ export async function handleConversationMessage(
 
   const playbookEntry = resolution.playbook;
   let loadedPlaybook: Awaited<ReturnType<typeof loadPlaybook>> | null = null;
+  let loadError: string | null = null;
   try {
-    loadedPlaybook = await deps.loadPlaybook(playbookEntry.id);
+    loadedPlaybook = await deps.loadPlaybook(playbookEntry.id, {
+      ...(deps.playbookRegistry ? { registry: deps.playbookRegistry } : {}),
+    });
   } catch (err) {
-    console.warn(`[playbooks] failed to load "${playbookEntry.id}":`, (err as Error).message);
+    loadError = (err as Error).message;
+    console.warn(`[playbooks] failed to load "${playbookEntry.id}":`, loadError);
   }
 
   const destructiveAction =
@@ -649,68 +1691,48 @@ export async function handleConversationMessage(
         : intent.intent === "REMOVE_TOPIC_WATCH"
           ? "remove_topic_watch"
           : null;
-  let blockedResponseText = "";
-  if (destructiveAction) {
-    const requiredApproval =
-      destructiveAction === "delete_document"
-        ? "delete_document"
-        : destructiveAction === "cancel_reminder"
-          ? "cancel_reminder"
-          : "remove_topic_watch";
-    const availableCapabilities = new Set([
-      "document_store",
-      "document_search",
-      "document_delete",
-      "reminder_store",
-      "scheduler_delivery",
-      "telegram_reply",
-      "topic_watcher_store",
-      "keyword_matching",
-    ]);
-    const missingCapability = playbookEntry.requiredCapabilities.find(
-      (capability) => !availableCapabilities.has(capability)
-    );
-    const approvalPresent =
-      confirmedDestructiveAction === destructiveAction &&
-      playbookEntry.requiresOwnerApprovalFor.includes(requiredApproval);
-    if (
-      !loadedPlaybook ||
-      loadedPlaybook.frontmatter.status !== "active" ||
-      missingCapability ||
-      (confirmedDestructiveAction !== null && !approvalPresent)
-    ) {
-      const reason = !loadedPlaybook
-        ? `Required playbook "${playbookEntry.id}" failed to load`
-        : loadedPlaybook.frontmatter.status !== "active"
-          ? `Required playbook "${playbookEntry.id}" is inactive`
-          : missingCapability
-            ? `Required capability "${missingCapability}" is unavailable`
-            : "Owner approval is absent";
-      blockedResponseText = `I could not perform that destructive action safely: ${reason}. No action was taken.`;
-      await deps.contextStore.upsert(input.chatId, {
-        lastIntent: intent.intent,
-        lastPlaybookId: playbookEntry.id,
-        lastUserMessage: originalText,
-        lastAssistantMessage: blockedResponseText,
-      });
-      return {
-        text: blockedResponseText,
-        intent,
-        playbookId: playbookEntry.id,
-        playbookStatus: "blocked",
-        execution: null,
-        qualityChecks: [
-          evaluateCheck({
-            id: "destructive_prerequisites_verified",
-            label: "Destructive prerequisites verified",
-            condition: false,
-            evidence: reason,
-            failOutcome: "failed",
-            humanReviewRequired: true,
-          }),
-        ],
-      };
-    }
+
+  const gate = evaluatePlaybookExecutionGate({
+    intent: intent.intent,
+    playbookEntry,
+    loadedPlaybook,
+    confirmedDestructiveAction,
+    capabilityManifest: deps.capabilityManifest ?? RUNTIME_CAPABILITY_MANIFEST,
+  });
+
+  if (!gate.allowed) {
+    const detailedReason =
+      gate.code === "playbook_load_failed" && loadError
+        ? `${gate.reason} (${loadError})`
+        : gate.reason;
+    const blockedResponseText = destructiveAction
+      ? `I could not perform that destructive action safely: ${gate.reason}. No action was taken.`
+      : `I could not run that workflow safely right now: ${gate.reason}. No action was taken.`;
+    await deps.contextStore.upsert(input.chatId, {
+      lastIntent: intent.intent,
+      lastPlaybookId: playbookEntry.id,
+      lastUserMessage: originalText,
+      lastAssistantMessage: blockedResponseText,
+    });
+    return {
+      text: blockedResponseText,
+      intent,
+      playbookId: playbookEntry.id,
+      playbookStatus: "blocked",
+      execution: null,
+      qualityChecks: [
+        evaluateCheck({
+          id: destructiveAction ? "destructive_prerequisites_verified" : "playbook_prerequisites_verified",
+          label: destructiveAction
+            ? "Destructive prerequisites verified"
+            : "Playbook execution prerequisites verified",
+          condition: false,
+          evidence: detailedReason,
+          failOutcome: "failed",
+          humanReviewRequired: true,
+        }),
+      ],
+    };
   }
 
   const execution = await deps.startPlaybookExecution({
@@ -730,6 +1752,12 @@ export async function handleConversationMessage(
       hours: intent.timeWindow?.hours ?? null,
       storyNumber: intent.storyReference?.itemNumber ?? null,
       refersToPrevious: intent.storyReference?.refersToPrevious ?? false,
+      selectionReason: resolution.reason,
+      rejectedRecommendations: resolution.rejectedRecommendations,
+      capabilityCheck: gate.capabilityCheck,
+      approvalCheck: gate.approvalCheck,
+      frontmatterValidated: gate.frontmatterValidated,
+      validatedAssets: gate.validatedAssets,
     },
     capabilitiesInvoked: [],
   });
@@ -995,6 +2023,26 @@ export async function handleConversationMessage(
           });
         } else {
           responseText = formatClarificationQuestion(resolved.reason, stylePrefs);
+          if (resolved.status === "needs_clarification" && resolved.ambiguous) {
+            const latestList = recentContexts.find(
+              (c) => c.items.length > 0 && c.contextType !== "watch_list" && c.contextType !== "document_results" && c.contextType !== "reminder_list"
+            );
+            if (latestList?.briefId) {
+              await savePendingClarificationForChat(deps.contextStore, {
+                chatId: input.chatId,
+                kind: "story_disambiguation",
+                originalIntent: "GET_STORY_LINK",
+                originalMessage: originalText,
+                promptText: responseText,
+                payload: {
+                  briefId: latestList.briefId,
+                  items: latestList.items.map((i) => ({ position: i.position, title: i.title })),
+                },
+                repliedToMessageId: input.messageId ?? null,
+                now,
+              });
+            }
+          }
           qualityChecks =
             resolved.status === "needs_clarification" && resolved.ambiguous
               ? [
@@ -1042,6 +2090,26 @@ export async function handleConversationMessage(
                   stylePrefs
                 )
               : formatClarificationQuestion(resolved.reason, stylePrefs);
+          if (resolved.status === "needs_clarification" && resolved.ambiguous) {
+            const latestList = recentContexts.find(
+              (c) => c.items.length > 0 && c.contextType !== "watch_list" && c.contextType !== "document_results" && c.contextType !== "reminder_list"
+            );
+            if (latestList?.briefId) {
+              await savePendingClarificationForChat(deps.contextStore, {
+                chatId: input.chatId,
+                kind: "story_disambiguation",
+                originalIntent: intent.intent,
+                originalMessage: originalText,
+                promptText: responseText,
+                payload: {
+                  briefId: latestList.briefId,
+                  items: latestList.items.map((i) => ({ position: i.position, title: i.title })),
+                },
+                repliedToMessageId: input.messageId ?? null,
+                now,
+              });
+            }
+          }
           qualityChecks =
             resolved.status === "needs_clarification" && resolved.ambiguous
               ? [
@@ -1211,10 +2279,7 @@ export async function handleConversationMessage(
             });
             break;
           }
-          if (
-            typeof confirmedTargetSnapshot.name === "string" &&
-            watcher.name !== confirmedTargetSnapshot.name
-          ) {
+          if (!doesTopicWatchSnapshotMatch(watcher, confirmedTargetSnapshot)) {
             responseText = "The confirmed topic watch changed before execution. No action was taken.";
             qualityChecks = verifyWatchChecks({
               action: "remove",
@@ -1227,7 +2292,7 @@ export async function handleConversationMessage(
           try {
             claimed = await consumeDestructiveConfirmation({
               chatId: input.chatId,
-              token: input.text.trim().replace(/^confirm\s+/i, ""),
+              token: confirmedToken ?? "",
               action: "remove_topic_watch",
               targetId: watcher.id,
               now,
@@ -1251,48 +2316,79 @@ export async function handleConversationMessage(
             break;
           }
           capabilitiesInvoked.push("deleteTopicWatcherById");
-          const removed = await deps.deleteTopicWatcherById(watcher.id);
+          const expectedSnapshot = {
+            name: confirmedTargetSnapshot.name as string,
+            keywords: confirmedTargetSnapshot.keywords as string[],
+            enabled: confirmedTargetSnapshot.enabled as boolean,
+          };
+          const removed = await deps.deleteTopicWatcherById(watcher.id, expectedSnapshot);
           responseText = removed
             ? `Topic watch "${watcher.name}" removed.`
-            : `I couldn't find a topic watch named "${watcher.name}".`;
+            : `Topic watch "${watcher.name}" changed or was already removed before deletion completed. No action was taken.`;
           qualityChecks = verifyWatchChecks({
             action: "remove",
             succeeded: removed,
             detail: removed
               ? `Deleted topic watch "${watcher.name}"`
-              : `Topic watch "${watcher.name}" was not found`,
+              : `Topic watch "${watcher.name}" failed atomic snapshot check or was not found`,
           });
           break;
         }
-        const watchers = await deps.listTopicWatchers();
-        const matches = watchers.filter(
-          (item) => item.name.toLowerCase() === intent.watchName!.trim().toLowerCase()
-        );
-        if (matches.length === 0) {
-          responseText = `I couldn't find a topic watch named "${intent.watchName}". No action was taken.`;
+        const targetRef = intent.watchName!.trim();
+        let watcher: Awaited<ReturnType<typeof deps.getTopicWatcherById>> = null;
+        if (isValidTopicWatchId(targetRef)) {
+          watcher = await deps.getTopicWatcherById(targetRef);
+          if (!watcher) {
+            responseText = `I couldn't find a topic watch with ID "${targetRef}". No action was taken.`;
+            qualityChecks = verifyWatchChecks({
+              action: "remove",
+              succeeded: false,
+              detail: `Topic watch ID "${targetRef}" was not found`,
+            });
+            break;
+          }
+        } else {
+          const watchers = await deps.listTopicWatchers();
+          const matches = watchers.filter(
+            (item) => item.name.toLowerCase() === targetRef.toLowerCase()
+          );
+          if (matches.length === 0) {
+            responseText = `I couldn't find a topic watch named "${intent.watchName}". No action was taken.`;
+            qualityChecks = verifyWatchChecks({
+              action: "remove",
+              succeeded: false,
+              detail: `Topic watch "${intent.watchName}" was not found`,
+            });
+            break;
+          }
+          if (matches.length > 1) {
+            const options = matches.map((item) => `"${item.name}" (${item.id})`).join(", ");
+            responseText = `Multiple topic watches match "${intent.watchName}": ${options}. Please reply with the exact watch ID.`;
+            qualityChecks = verifyWatchChecks({
+              action: "remove",
+              succeeded: false,
+              detail: "Ambiguous topic watch name",
+            });
+            break;
+          }
+          watcher = matches[0]!;
+        }
+        const watchSnapshot = buildTopicWatchSnapshot(watcher);
+        if (!watchSnapshot) {
+          responseText = "That topic watch has incomplete metadata and cannot be safely removed right now.";
           qualityChecks = verifyWatchChecks({
             action: "remove",
             succeeded: false,
-            detail: `Topic watch "${intent.watchName}" was not found`,
+            detail: "Topic watch snapshot was incomplete; failed closed",
           });
           break;
         }
-        if (matches.length > 1) {
-          responseText = `Multiple topic watches match "${intent.watchName}". Please give the exact watch ID or exact name.`;
-          qualityChecks = verifyWatchChecks({
-            action: "remove",
-            succeeded: false,
-            detail: "Ambiguous topic watch name",
-          });
-          break;
-        }
-        const watcher = matches[0]!;
         const confirmation = await createDestructiveConfirmation({
           chatId: input.chatId,
           action: "remove_topic_watch",
           targetId: watcher.id,
           targetLabel: watcher.name,
-          targetSnapshot: { id: watcher.id, name: watcher.name },
+          targetSnapshot: watchSnapshot,
           now,
         });
         responseText = `This will remove topic watch "${watcher.name}". Reply exactly: CONFIRM ${confirmation.token}`;
@@ -1305,20 +2401,396 @@ export async function handleConversationMessage(
       }
 
       case "SEARCH_DOCUMENTS": {
-        const query = intent.documentReference?.query?.trim() ?? "";
+        const docRef = intent.documentReference;
+        const explicitId = docRef?.documentId ?? null;
+        const docPosition = docRef?.position ?? null;
+        const sectionQuery = docRef?.sectionQuery?.trim() || extractInlineSectionQuery(normalizedText);
+        const query = docRef?.query?.trim() ?? "";
+        const refersToPrevious = docRef?.refersToPrevious ?? false;
+
+        let targetDocId: string | null = explicitId;
+        let targetDocFallbackTitle: string | null = null;
+        let targetDocFallbackExcerpt: string | null = null;
+
+        // 1. Explicit Telegram reply to a document_results message ALWAYS takes precedence (C-06).
+        if (
+          !targetDocId &&
+          repliedMessageContext?.contextType === "document_results" &&
+          repliedMessageContext.items.length > 0
+        ) {
+          if (docPosition !== null) {
+            const picked =
+              repliedMessageContext.items.find((item) => item.position === docPosition) ??
+              repliedMessageContext.items[docPosition - 1];
+            if (!picked || !picked.newsItemId) {
+              responseText = formatClarificationQuestion(
+                `I found ${repliedMessageContext.items.length} document(s) in that message; which number (1–${repliedMessageContext.items.length}) would you like?`,
+                stylePrefs
+              );
+              await savePendingClarificationForChat(deps.contextStore, {
+                chatId: input.chatId,
+                kind: "document_disambiguation",
+                originalIntent: "SEARCH_DOCUMENTS",
+                originalMessage: originalText,
+                promptText: responseText,
+                payload: {
+                  candidates: repliedMessageContext.items
+                    .filter((item) => Boolean(item.newsItemId))
+                    .map((item) => ({
+                      position: item.position,
+                      id: item.newsItemId!,
+                      filename: item.title,
+                    })),
+                },
+                repliedToMessageId: input.messageId ?? null,
+                now,
+              });
+              qualityChecks = verifyDocumentSearchChecks({ query: query || sectionQuery || "", matchedIds: [] });
+              break;
+            }
+            targetDocId = picked.newsItemId;
+            targetDocFallbackTitle = picked.title;
+            targetDocFallbackExcerpt = picked.summary ?? null;
+          } else if (repliedMessageContext.items.length === 1 && repliedMessageContext.items[0]!.newsItemId) {
+            const onlyItem = repliedMessageContext.items[0]!;
+            targetDocId = onlyItem.newsItemId!;
+            targetDocFallbackTitle = onlyItem.title;
+            targetDocFallbackExcerpt = onlyItem.summary ?? null;
+          } else if (!query) {
+            const docCandidates = repliedMessageContext.items
+              .filter((item) => Boolean(item.newsItemId))
+              .map((item) => ({
+                position: item.position,
+                id: item.newsItemId!,
+                filename: item.title,
+              }));
+            responseText = formatClarificationQuestion(
+              `Which document from that message do you mean?\n${docCandidates
+                .map((c) => `${c.position}. **${c.filename}**`)
+                .join("\n")}`,
+              stylePrefs
+            );
+            await savePendingClarificationForChat(deps.contextStore, {
+              chatId: input.chatId,
+              kind: "document_disambiguation",
+              originalIntent: "SEARCH_DOCUMENTS",
+              originalMessage: originalText,
+              promptText: responseText,
+              payload: { candidates: docCandidates },
+              repliedToMessageId: input.messageId ?? null,
+              now,
+            });
+            qualityChecks = verifyDocumentSearchChecks({ query: sectionQuery || "", matchedIds: [] });
+            break;
+          }
+        }
+
+        // 2. Positional or pronoun follow-up against recent document context.
+        const recentDocLists = recentContexts.filter(
+          (c) => c.contextType === "document_results" && c.items.length > 0
+        );
+        if (!targetDocId && docPosition !== null) {
+          if (recentDocLists.length > 1) {
+            const primaryList = recentDocLists[0]!;
+            const secondaryList = recentDocLists[1]!;
+            const distinctPrimary = primaryList.items.map((i) => i.newsItemId).join(",");
+            const distinctSecondary = secondaryList.items.map((i) => i.newsItemId).join(",");
+            if (distinctPrimary !== distinctSecondary && primaryList.items.length > 1 && secondaryList.items.length > 1) {
+              responseText = formatClarificationQuestion(
+                "You have multiple recent document search lists. Please reply directly to the specific document list message you want, or tell me the document filename.",
+                stylePrefs
+              );
+              qualityChecks = verifyDocumentSearchChecks({ query: query || "", matchedIds: [] });
+              break;
+            }
+          }
+          const latestDocList = recentDocLists[0];
+          const picked = latestDocList
+            ? latestDocList.items.find((i) => i.position === docPosition) ?? latestDocList.items[docPosition - 1]
+            : null;
+          if (!picked?.newsItemId) {
+            responseText = formatClarificationQuestion(
+              latestDocList
+                ? `There ${latestDocList.items.length === 1 ? "is only 1 document" : `are ${latestDocList.items.length} documents`} in the recent list; please pick a valid document number.`
+                : "I don't have a recent numbered document list in context. Tell me the document name or words inside it to search first.",
+              stylePrefs
+            );
+            qualityChecks = verifyDocumentSearchChecks({ query: query || "", matchedIds: [] });
+            break;
+          }
+          targetDocId = picked.newsItemId;
+          targetDocFallbackTitle = picked.title;
+          targetDocFallbackExcerpt = picked.summary ?? null;
+        }
+
+        if (!targetDocId && refersToPrevious && !query) {
+          if (ctxRecord?.lastDocumentId) {
+            targetDocId = ctxRecord.lastDocumentId;
+            targetDocFallbackTitle = ctxRecord.lastDocumentFilename ?? null;
+          } else if (recentDocLists[0]) {
+            const latestDocList = recentDocLists[0];
+            if (latestDocList.items.length === 1 && latestDocList.items[0]!.newsItemId) {
+              targetDocId = latestDocList.items[0]!.newsItemId!;
+              targetDocFallbackTitle = latestDocList.items[0]!.title;
+              targetDocFallbackExcerpt = latestDocList.items[0]!.summary ?? null;
+            } else if (latestDocList.items.length > 1) {
+              const docCandidates = latestDocList.items
+                .filter((i) => Boolean(i.newsItemId))
+                .map((i) => ({ position: i.position, id: i.newsItemId!, filename: i.title }));
+              responseText = formatClarificationQuestion(
+                `Which of those documents do you mean?\n${docCandidates
+                  .map((c) => `${c.position}. **${c.filename}**`)
+                  .join("\n")}`,
+                stylePrefs
+              );
+              await savePendingClarificationForChat(deps.contextStore, {
+                chatId: input.chatId,
+                kind: "document_disambiguation",
+                originalIntent: "SEARCH_DOCUMENTS",
+                originalMessage: originalText,
+                promptText: responseText,
+                payload: { candidates: docCandidates },
+                repliedToMessageId: input.messageId ?? null,
+                now,
+              });
+              qualityChecks = verifyDocumentSearchChecks({ query: sectionQuery || "", matchedIds: [] });
+              break;
+            }
+          }
+        }
+
+        // 3. Direct document inspection / section summarization by targetDocId (C-01).
+        if (targetDocId) {
+          capabilitiesInvoked.push("getStoredDocumentWithTextById");
+          let docWithText = await deps.getStoredDocumentWithTextById(targetDocId).catch(() => null);
+          if (!docWithText && targetDocFallbackTitle) {
+            const searchedByTitle = await deps.searchStoredDocuments(targetDocFallbackTitle.slice(0, 120)).catch(() => []);
+            const matchedRow = searchedByTitle.find((r) => r.id === targetDocId);
+            if (matchedRow) {
+              docWithText = {
+                id: matchedRow.id,
+                filename: matchedRow.filename,
+                sha256: "",
+                sizeBytes: 0,
+                extractedText: matchedRow.excerpt,
+                createdAt: matchedRow.createdAt,
+              };
+            }
+          }
+          if (!docWithText && targetDocFallbackTitle && targetDocFallbackExcerpt) {
+            docWithText = {
+              id: targetDocId,
+              filename: targetDocFallbackTitle,
+              sha256: "",
+              sizeBytes: 0,
+              extractedText: targetDocFallbackExcerpt,
+              createdAt: now,
+            };
+          }
+
+          if (!docWithText) {
+            responseText = "I couldn't load that document from storage anymore. Try searching for its filename again.";
+            contextPatch.lastDocumentId = null;
+            contextPatch.lastDocumentFilename = null;
+            qualityChecks = verifyDocumentSearchChecks({ query: sectionQuery || query || targetDocId, matchedIds: [] });
+            break;
+          }
+
+          contextPatch.lastDocumentId = docWithText.id;
+          contextPatch.lastDocumentFilename = docWithText.filename;
+          outboundContext = {
+            contextType: "document_results",
+            query: sectionQuery ?? docWithText.filename,
+            briefId: null,
+            items: [
+              {
+                position: 1,
+                newsItemId: docWithText.id,
+                title: docWithText.filename,
+                url: "",
+                source: "Stored document",
+                publishedAt: docWithText.createdAt.toISOString(),
+                summary: docWithText.extractedText.slice(0, 400),
+                why: null,
+                category: null,
+                line: docWithText.extractedText.slice(0, 160),
+                trustTier: null,
+              },
+            ],
+          };
+
+          if (sectionQuery) {
+            capabilitiesInvoked.push("searchWithinDocument");
+            const passages = deps.searchWithinDocument(docWithText.extractedText, sectionQuery);
+            if (passages.length === 0) {
+              responseText = applyStylePreferencesToText(
+                `I checked **${docWithText.filename}**, but I didn't find a section or passages mentioning "${sectionQuery}".`,
+                stylePrefs
+              );
+            } else {
+              responseText = await summarizeDocumentPassages({
+                deps,
+                filename: docWithText.filename,
+                passages,
+                sectionQuery,
+                stylePrefs,
+              });
+            }
+          } else {
+            responseText = await summarizeDocumentPassages({
+              deps,
+              filename: docWithText.filename,
+              passages: [docWithText.extractedText.slice(0, 4000)],
+              sectionQuery: null,
+              stylePrefs,
+            });
+          }
+
+          qualityChecks = verifyDocumentSearchChecks({
+            query: sectionQuery || docWithText.filename,
+            matchedIds: [docWithText.id],
+          });
+          break;
+        }
+
+        // 4. Query-based stored document search with fuzzy disambiguation on multi-match.
         if (query.length < 2) {
           responseText = formatClarificationQuestion(
-            "What word or phrase should I search for in your stored documents?"
+            refersToPrevious
+              ? "I don't have an active document in context yet. Upload a TXT, PDF, or DOCX file or tell me what word or filename to search for."
+              : "What word or phrase should I search for in your stored documents?",
+            stylePrefs
           );
           qualityChecks = verifyDocumentSearchChecks({ query, matchedIds: [] });
           break;
         }
+
         capabilitiesInvoked.push("searchStoredDocuments");
         const found = await deps.searchStoredDocuments(query);
-        responseText = formatDocumentMatchesResponse(query, found, excerptAroundMatch);
-        if (found.length > 0) {
-          contextPatch.lastDocumentId = found[0]!.id;
-          contextPatch.lastDocumentFilename = found[0]!.filename;
+        const wantsSummary = /\b(?:summari[sz]e|summarize|explain|read|open|tell\s+me\s+what)\b/i.test(
+          normalizedText
+        );
+
+        if (found.length === 1 && (wantsSummary || sectionQuery)) {
+          const onlyDoc = found[0]!;
+          contextPatch.lastDocumentId = onlyDoc.id;
+          contextPatch.lastDocumentFilename = onlyDoc.filename;
+          outboundContext = {
+            contextType: "document_results",
+            query,
+            briefId: null,
+            items: [
+              {
+                position: 1,
+                newsItemId: onlyDoc.id,
+                title: onlyDoc.filename,
+                url: "",
+                source: "Stored document",
+                publishedAt: onlyDoc.createdAt.toISOString(),
+                summary: onlyDoc.excerpt.slice(0, 400),
+                why: null,
+                category: null,
+                line: onlyDoc.excerpt.slice(0, 160),
+                trustTier: null,
+              },
+            ],
+          };
+          if (sectionQuery) {
+            const passages = deps.searchWithinDocument(onlyDoc.excerpt, sectionQuery);
+            responseText =
+              passages.length > 0
+                ? await summarizeDocumentPassages({
+                    deps,
+                    filename: onlyDoc.filename,
+                    passages,
+                    sectionQuery,
+                    stylePrefs,
+                  })
+                : applyStylePreferencesToText(
+                    `I checked **${onlyDoc.filename}**, but I didn't find passages matching "${sectionQuery}".`,
+                    stylePrefs
+                  );
+          } else {
+            responseText = await summarizeDocumentPassages({
+              deps,
+              filename: onlyDoc.filename,
+              passages: [onlyDoc.excerpt.slice(0, 4000)],
+              sectionQuery: null,
+              stylePrefs,
+            });
+          }
+        } else {
+          responseText = formatDocumentMatchesResponse(query, found, excerptAroundMatch, stylePrefs);
+          if (found.length === 1) {
+            contextPatch.lastDocumentId = found[0]!.id;
+            contextPatch.lastDocumentFilename = found[0]!.filename;
+            outboundContext = {
+              contextType: "document_results",
+              query,
+              briefId: null,
+              items: [
+                {
+                  position: 1,
+                  newsItemId: found[0]!.id,
+                  title: found[0]!.filename,
+                  url: "",
+                  source: "Stored document",
+                  publishedAt: found[0]!.createdAt.toISOString(),
+                  summary: found[0]!.excerpt.slice(0, 400),
+                  why: null,
+                  category: null,
+                  line: found[0]!.excerpt.slice(0, 160),
+                  trustTier: null,
+                },
+              ],
+            };
+          } else if (found.length > 1) {
+            contextPatch.lastDocumentId = null;
+            contextPatch.lastDocumentFilename = null;
+            outboundContext = {
+              contextType: "document_results",
+              query,
+              briefId: null,
+              items: found.map((doc, idx) => ({
+                position: idx + 1,
+                newsItemId: doc.id,
+                title: doc.filename,
+                url: "",
+                source: "Stored document",
+                publishedAt: doc.createdAt.toISOString(),
+                summary: doc.excerpt.slice(0, 400),
+                why: null,
+                category: null,
+                line: doc.excerpt.slice(0, 160),
+                trustTier: null,
+              })),
+            };
+            const candidates: DocumentCandidateSummary[] = found.map((doc, idx) => ({
+              position: idx + 1,
+              id: doc.id,
+              filename: doc.filename,
+            }));
+            if (wantsSummary || sectionQuery) {
+              responseText = formatClarificationQuestion(
+                `Multiple documents matched "${query}". Which one should I ${sectionQuery ? `check for "${sectionQuery}"` : "summarise"}?\n\n${candidates
+                  .map((c) => `${c.position}. **${c.filename}**`)
+                  .join("\n")}`,
+                stylePrefs
+              );
+            } else {
+              responseText = `${responseText}\n\n💡 Reply with a number (e.g. "summarise the second document") to explore one.`;
+            }
+            await savePendingClarificationForChat(deps.contextStore, {
+              chatId: input.chatId,
+              kind: "document_disambiguation",
+              originalIntent: "SEARCH_DOCUMENTS",
+              originalMessage: originalText,
+              promptText: responseText,
+              payload: { candidates },
+              repliedToMessageId: input.messageId ?? null,
+              now,
+            });
+          }
         }
         qualityChecks = verifyDocumentSearchChecks({
           query,
@@ -1359,51 +2831,14 @@ export async function handleConversationMessage(
             ];
             break;
           }
-          if (
-            typeof confirmedTargetSnapshot.filename === "string" &&
-            document.filename !== confirmedTargetSnapshot.filename
-          ) {
-            responseText = "The confirmed document changed before execution. No action was taken.";
+          if (!doesDocumentSnapshotMatch(document, confirmedTargetSnapshot)) {
+            responseText = "The confirmed document changed or its confirmation snapshot is incomplete. No action was taken.";
             qualityChecks = [
               evaluateCheck({
                 id: "deletion_verified",
                 label: "Document deletion target snapshot revalidated",
                 condition: false,
-                evidence: "Confirmed document filename no longer matches",
-                failOutcome: "failed",
-                humanReviewRequired: true,
-              }),
-            ];
-            break;
-          }
-          if (
-            typeof confirmedTargetSnapshot.sha256 === "string" &&
-            document.sha256 !== confirmedTargetSnapshot.sha256
-          ) {
-            responseText = "The confirmed document contents changed before execution. No action was taken.";
-            qualityChecks = [
-              evaluateCheck({
-                id: "deletion_verified",
-                label: "Document deletion content revalidated",
-                condition: false,
-                evidence: "Confirmed document SHA-256 no longer matches",
-                failOutcome: "failed",
-                humanReviewRequired: true,
-              }),
-            ];
-            break;
-          }
-          if (
-            typeof confirmedTargetSnapshot.sizeBytes === "number" &&
-            document.sizeBytes !== confirmedTargetSnapshot.sizeBytes
-          ) {
-            responseText = "The confirmed document changed size before execution. No action was taken.";
-            qualityChecks = [
-              evaluateCheck({
-                id: "deletion_verified",
-                label: "Document deletion size revalidated",
-                condition: false,
-                evidence: "Confirmed document size no longer matches",
+                evidence: "Confirmed document snapshot is incomplete, malformed, or no longer matches",
                 failOutcome: "failed",
                 humanReviewRequired: true,
               }),
@@ -1414,7 +2849,7 @@ export async function handleConversationMessage(
           try {
             claimed = await consumeDestructiveConfirmation({
               chatId: input.chatId,
-              token: input.text.trim().replace(/^confirm\s+/i, ""),
+              token: confirmedToken ?? "",
               action: "delete_document",
               targetId: document.id,
               now,
@@ -1449,15 +2884,9 @@ export async function handleConversationMessage(
           }
           capabilitiesInvoked.push("deleteStoredDocument");
           const deleted = await deps.deleteStoredDocument(documentId, {
-            filename: typeof confirmedTargetSnapshot.filename === "string"
-              ? confirmedTargetSnapshot.filename
-              : undefined,
-            sha256: typeof confirmedTargetSnapshot.sha256 === "string"
-              ? confirmedTargetSnapshot.sha256
-              : undefined,
-            sizeBytes: typeof confirmedTargetSnapshot.sizeBytes === "number"
-              ? confirmedTargetSnapshot.sizeBytes
-              : undefined,
+            filename: confirmedTargetSnapshot.filename as string,
+            sha256: confirmedTargetSnapshot.sha256 as string,
+            sizeBytes: confirmedTargetSnapshot.sizeBytes as number,
           });
           responseText = deleted
             ? `Stored document ${documentId} deleted.`
@@ -1488,17 +2917,27 @@ export async function handleConversationMessage(
           ];
           break;
         }
+        const targetSnapshot = buildDocumentSnapshot(document);
+        if (!targetSnapshot) {
+          responseText = "I couldn't safely verify that document's metadata for confirmation. No action was taken.";
+          qualityChecks = [
+            evaluateCheck({
+              id: "deletion_verified",
+              label: "Document snapshot completeness checked",
+              condition: false,
+              evidence: `Document ID ${document.id} is missing required snapshot fields`,
+              failOutcome: "failed",
+              humanReviewRequired: true,
+            }),
+          ];
+          break;
+        }
         const confirmation = await createDestructiveConfirmation({
           chatId: input.chatId,
           action: "delete_document",
           targetId: document.id,
           targetLabel: document.filename,
-          targetSnapshot: {
-            id: document.id,
-            filename: document.filename,
-            sha256: document.sha256,
-            sizeBytes: document.sizeBytes,
-          },
+          targetSnapshot,
           now,
         });
         responseText = `This will delete document "${document.filename}" (${document.id}). Reply exactly: CONFIRM ${confirmation.token}`;
@@ -1531,7 +2970,7 @@ export async function handleConversationMessage(
           until: now,
           storedLimit: 4,
           includeLiveAcademic: true,
-          includeLiveWeb: Boolean(config.BRAVE_SEARCH_API_KEY),
+          includeLiveWeb: false,
         }).catch(() => null);
         const liveAcademic = acquisition?.liveAcademic?.available ? acquisition.liveAcademic : null;
         const liveWeb = acquisition?.liveWeb?.available ? acquisition.liveWeb : null;
@@ -1660,15 +3099,30 @@ export async function handleConversationMessage(
       }
 
       case "CREATE_REMINDER": {
-        const parsed = parseReminderRequest(normalizedText, {
+        const reminderSourceText = pendingResolvedReminderInput ?? normalizedText;
+        const parsed = parseReminderRequest(reminderSourceText, {
           now,
           defaultTimeZone: timeZone,
         });
         if (parsed.ambiguous || !parsed.dueAt || !parsed.title) {
-          responseText = formatClarificationQuestion(
+          const question = formatClarificationQuestion(
             parsed.clarificationQuestion ?? "When should I remind you about that?",
             stylePrefs
           );
+          responseText = question;
+          await savePendingClarificationForChat(deps.contextStore, {
+            chatId: input.chatId,
+            kind: "create_reminder",
+            originalIntent: "CREATE_REMINDER",
+            originalMessage: originalText,
+            promptText: question,
+            payload: buildPendingReminderDraftPayload(reminderSourceText, parsed) as Record<
+              string,
+              unknown
+            >,
+            repliedToMessageId: input.messageId ?? null,
+            now,
+          });
           qualityChecks = [
             evaluateCheck({
               id: "reminder_schedule_verified",
@@ -1724,6 +3178,8 @@ export async function handleConversationMessage(
             "You have no active reminders right now. Tell me what to remind you about and when (e.g. \"Remind me tomorrow at 9am to check deadlines\").",
             stylePrefs
           );
+          contextPatch.lastReminderId = null;
+          contextPatch.lastReminderTitle = null;
         } else {
           const lines = items.map(
             (r, idx) =>
@@ -1733,8 +3189,26 @@ export async function handleConversationMessage(
             `**⏰ Active Reminders (${items.length})**\n\n${lines.join("\n")}`,
             stylePrefs
           );
-          contextPatch.lastReminderId = items[0]!.id;
-          contextPatch.lastReminderTitle = items[0]!.title;
+          contextPatch.lastReminderId = items.length === 1 ? items[0]!.id : null;
+          contextPatch.lastReminderTitle = items.length === 1 ? items[0]!.title : null;
+          outboundContext = {
+            contextType: "reminder_list",
+            query: "active reminders",
+            briefId: null,
+            items: items.map((r, idx) => ({
+              position: idx + 1,
+              newsItemId: r.id,
+              title: r.title,
+              url: "",
+              source: `${formatReminderLocalTime(r.dueAt, r.timeZone)} (${r.timeZone})`,
+              publishedAt: r.dueAt.toISOString(),
+              summary: null,
+              why: null,
+              category: null,
+              line: null,
+              trustTier: null,
+            })),
+          };
         }
         qualityChecks = verifyReminderChecks({
           action: "list",
@@ -1747,11 +3221,44 @@ export async function handleConversationMessage(
       case "UPDATE_REMINDER": {
         capabilitiesInvoked.push("findReminderByReference");
         const ref = intent.reminderReference;
+        let repliedReminderId: string | null = null;
+        if (
+          !ref?.reminderId &&
+          repliedMessageContext?.contextType === "reminder_list" &&
+          repliedMessageContext.items.length > 0
+        ) {
+          if (ref?.position) {
+            repliedReminderId =
+              repliedMessageContext.items.find((i) => i.position === ref.position)?.newsItemId ??
+              repliedMessageContext.items[ref.position - 1]?.newsItemId ??
+              null;
+          } else if (repliedMessageContext.items.length === 1) {
+            repliedReminderId = repliedMessageContext.items[0]!.newsItemId ?? null;
+          }
+        }
         const found = await deps.findReminderByReference(input.chatId, {
-          id: ref?.reminderId ?? (ref?.refersToPrevious ? ctxRecord?.lastReminderId ?? null : null),
+          id:
+            ref?.reminderId ??
+            repliedReminderId ??
+            (ref?.refersToPrevious ? ctxRecord?.lastReminderId ?? null : null),
           query: ref?.query ?? null,
-          position: ref?.position ?? null,
+          position: repliedReminderId ? null : (ref?.position ?? null),
         });
+        if (found.status === "stale") {
+          contextPatch.lastReminderId = null;
+          contextPatch.lastReminderTitle = null;
+          responseText = formatClarificationQuestion(
+            `That reminder ("${found.reminder.title}") is already ${found.reminder.status} and is no longer active. Say "list my reminders" to view active reminders.`,
+            stylePrefs
+          );
+          qualityChecks = verifyReminderChecks({
+            action: "update",
+            succeeded: false,
+            scheduleValid: false,
+            detail: `Rejected stale ${found.reminder.status} reminder ${found.reminder.id}`,
+          });
+          break;
+        }
         if (found.status === "ambiguous") {
           responseText = formatClarificationQuestion(
             `Multiple active reminders matched (${found.matches
@@ -1770,7 +3277,7 @@ export async function handleConversationMessage(
         }
         if (found.status !== "resolved") {
           responseText = formatClarificationQuestion(
-            "I couldn't find which reminder to update. Say \"list my reminders\" to see active items.",
+            "I couldn't find which active reminder to update. Say \"list my reminders\" to see active items.",
             stylePrefs
           );
           qualityChecks = verifyReminderChecks({
@@ -1781,13 +3288,54 @@ export async function handleConversationMessage(
           break;
         }
 
-        const parsed = parseReminderRequest(normalizedText, {
-          now,
-          defaultTimeZone: found.reminder.timeZone,
-        });
-        if (parsed.ambiguous || !parsed.dueAt) {
+        const scheduleSourceText = pendingResolvedUpdateSchedule ?? normalizedText;
+        const parsedUpdate = parseReminderUpdate(scheduleSourceText, found.reminder, { now });
+        if (parsedUpdate.ambiguous || !parsedUpdate.hasAnyChange) {
+          const updatePrompt =
+            parsedUpdate.clarificationQuestion ??
+            `When should I move "${found.reminder.title}" to? (For example: "tomorrow at 9am", "in 2 hours", or "Monday at 10:00".)`;
+          const question = formatClarificationQuestion(updatePrompt, stylePrefs);
+          responseText = question;
+          await savePendingClarificationForChat(deps.contextStore, {
+            chatId: input.chatId,
+            kind: "update_reminder",
+            originalIntent: "UPDATE_REMINDER",
+            originalMessage: originalText,
+            promptText: question,
+            payload: {
+              reminderId: found.reminder.id,
+              title: found.reminder.title,
+              timeZone: parsedUpdate.timeZone ?? found.reminder.timeZone,
+              ...(parsedUpdate.title ? { pendingTitle: parsedUpdate.title } : {}),
+            },
+            repliedToMessageId: input.messageId ?? null,
+            now,
+          });
+          qualityChecks = verifyReminderChecks({
+            action: "update",
+            persistedId: found.reminder.id,
+            succeeded: false,
+            scheduleValid: false,
+            detail: "New reminder update details were missing, past, or ambiguous",
+          });
+          break;
+        }
+
+        capabilitiesInvoked.push("updateReminderSchedule");
+        let updated = null;
+        try {
+          updated = await deps.updateReminderSchedule(input.chatId, found.reminder.id, {
+            ...(parsedUpdate.title !== undefined ? { title: parsedUpdate.title } : {}),
+            ...(parsedUpdate.dueAt !== undefined ? { dueAt: parsedUpdate.dueAt } : {}),
+            ...(parsedUpdate.timeZone !== undefined ? { timeZone: parsedUpdate.timeZone } : {}),
+            ...(parsedUpdate.recurrence !== undefined ? { recurrence: parsedUpdate.recurrence } : {}),
+            ...(parsedUpdate.urgency !== undefined ? { urgency: parsedUpdate.urgency } : {}),
+            ...(parsedUpdate.notifyVia !== undefined ? { notifyVia: parsedUpdate.notifyVia } : {}),
+            ...(parsedUpdate.status !== undefined ? { status: parsedUpdate.status } : {}),
+          });
+        } catch (err) {
           responseText = formatClarificationQuestion(
-            parsed.clarificationQuestion ?? `When should I move "${found.reminder.title}" to?`,
+            err instanceof Error ? err.message : "That reminder update could not be validated.",
             stylePrefs
           );
           qualityChecks = verifyReminderChecks({
@@ -1795,22 +3343,17 @@ export async function handleConversationMessage(
             persistedId: found.reminder.id,
             succeeded: false,
             scheduleValid: false,
-            detail: "New reminder schedule time was missing or ambiguous",
+            detail: "Reminder update validation rejected",
           });
           break;
         }
-
-        capabilitiesInvoked.push("updateReminderSchedule");
-        const updated = await deps.updateReminderSchedule(input.chatId, found.reminder.id, {
-          dueAt: parsed.dueAt,
-          timeZone: parsed.timeZone,
-          ...(parsed.recurrence !== "none" ? { recurrence: parsed.recurrence } : {}),
-        });
         if (!updated) {
-          responseText = "I couldn't update that reminder right now.";
+          responseText = "I couldn't update that reminder because it is no longer active or its transition is not allowed.";
           qualityChecks = verifyReminderChecks({
             action: "update",
+            persistedId: found.reminder.id,
             succeeded: false,
+            scheduleValid: false,
             detail: "updateReminderSchedule returned null",
           });
           break;
@@ -1818,7 +3361,17 @@ export async function handleConversationMessage(
         contextPatch.lastReminderId = updated.id;
         contextPatch.lastReminderTitle = updated.title;
         responseText = applyStylePreferencesToText(
-          `**⏰ Reminder Updated**\n\n**${updated.title}**\nNew due time: ${formatReminderLocalTime(updated.dueAt, updated.timeZone)} (${updated.timeZone})`,
+          [
+            `**⏰ Reminder Updated**`,
+            "",
+            `**${updated.title}**`,
+            `Due: ${formatReminderLocalTime(updated.dueAt, updated.timeZone)} (${updated.timeZone})`,
+            `Status: ${updated.status}`,
+            updated.recurrence !== "none" ? `Repeats: ${updated.recurrence}` : null,
+            `Channel: ${updated.notifyVia}`,
+          ]
+            .filter(Boolean)
+            .join("\n"),
           stylePrefs
         );
         qualityChecks = verifyReminderChecks({
@@ -1826,7 +3379,7 @@ export async function handleConversationMessage(
           persistedId: updated.id,
           succeeded: true,
           scheduleValid: true,
-          detail: `Updated reminder ${updated.id} to ${updated.dueAt.toISOString()}`,
+          detail: `Updated reminder ${updated.id} (status=${updated.status}, due=${updated.dueAt.toISOString()})`,
         });
         break;
       }
@@ -1836,11 +3389,43 @@ export async function handleConversationMessage(
         const isComplete = intent.intent === "COMPLETE_REMINDER";
         capabilitiesInvoked.push("findReminderByReference");
         const ref = intent.reminderReference;
+        let repliedReminderId: string | null = null;
+        if (
+          !ref?.reminderId &&
+          repliedMessageContext?.contextType === "reminder_list" &&
+          repliedMessageContext.items.length > 0
+        ) {
+          if (ref?.position) {
+            repliedReminderId =
+              repliedMessageContext.items.find((i) => i.position === ref.position)?.newsItemId ??
+              repliedMessageContext.items[ref.position - 1]?.newsItemId ??
+              null;
+          } else if (repliedMessageContext.items.length === 1) {
+            repliedReminderId = repliedMessageContext.items[0]!.newsItemId ?? null;
+          }
+        }
         const found = await deps.findReminderByReference(input.chatId, {
-          id: ref?.reminderId ?? (ref?.refersToPrevious ? ctxRecord?.lastReminderId ?? null : null),
+          id:
+            ref?.reminderId ??
+            repliedReminderId ??
+            (ref?.refersToPrevious ? ctxRecord?.lastReminderId ?? null : null),
           query: ref?.query ?? null,
-          position: ref?.position ?? null,
+          position: repliedReminderId ? null : (ref?.position ?? null),
         });
+        if (found.status === "stale") {
+          contextPatch.lastReminderId = null;
+          contextPatch.lastReminderTitle = null;
+          responseText = formatClarificationQuestion(
+            `That reminder ("${found.reminder.title}") is already ${found.reminder.status} and is no longer active. Say "list my reminders" to view active items.`,
+            stylePrefs
+          );
+          qualityChecks = verifyReminderChecks({
+            action: isComplete ? "complete" : "cancel",
+            succeeded: false,
+            detail: `Rejected stale ${found.reminder.status} reminder ${found.reminder.id}`,
+          });
+          break;
+        }
         if (found.status === "ambiguous") {
           responseText = formatClarificationQuestion(
             `Multiple active reminders matched (${found.matches
@@ -1858,7 +3443,7 @@ export async function handleConversationMessage(
         }
         if (found.status !== "resolved") {
           responseText = formatClarificationQuestion(
-            `I couldn't find that reminder to ${isComplete ? "complete" : "cancel"}. Say "list my reminders" to view active items.`,
+            `I couldn't find that active reminder to ${isComplete ? "complete" : "cancel"}. Say "list my reminders" to view active items.`,
             stylePrefs
           );
           qualityChecks = verifyReminderChecks({
@@ -1873,40 +3458,71 @@ export async function handleConversationMessage(
           isComplete === false &&
           confirmedDestructiveAction === "cancel_reminder"
         ) {
-          if (
-            (typeof confirmedTargetSnapshot.title === "string" &&
-              found.reminder.title !== confirmedTargetSnapshot.title) ||
-            (typeof confirmedTargetSnapshot.status === "string" &&
-              found.reminder.status !== confirmedTargetSnapshot.status) ||
-            (typeof confirmedTargetSnapshot.dueAt === "string" &&
-              found.reminder.dueAt.toISOString() !== confirmedTargetSnapshot.dueAt)
-          ) {
-            responseText = "The confirmed reminder changed before execution. No action was taken.";
+          if (!doesReminderSnapshotMatch(found.reminder, confirmedTargetSnapshot)) {
+            responseText = "The confirmed reminder changed or its confirmation snapshot is incomplete. No action was taken.";
             qualityChecks = verifyReminderChecks({
               action: "cancel",
               persistedId: found.reminder.id,
               succeeded: false,
-              detail: "Confirmed reminder snapshot no longer matches",
+              detail: "Confirmed reminder snapshot is incomplete, malformed, or no longer matches",
             });
             break;
           }
         }
 
         if (!isComplete && confirmedDestructiveAction !== "cancel_reminder") {
+          if (scopedExcludedReminderPositions.length > 0) {
+            const activeReminders = await deps.listReminders(input.chatId, {
+              statuses: ["pending", "paused"],
+              limit: 50,
+            });
+            const matchedExcluded = scopedExcludedReminderPositions.find(
+              (pos) => activeReminders[pos - 1]?.id === found.reminder.id
+            );
+            if (matchedExcluded !== undefined) {
+              responseText = "That reminder was explicitly excluded in your message. No action was taken.";
+              qualityChecks = verifyReminderChecks({
+                action: "cancel",
+                persistedId: found.reminder.id,
+                succeeded: false,
+                detail: `Refused to target excluded reminder #${matchedExcluded}`,
+              });
+              break;
+            }
+          }
+          const targetSnapshot = buildReminderSnapshot(found.reminder);
+          if (!targetSnapshot) {
+            responseText = "I couldn't safely verify that reminder's metadata for confirmation. No action was taken.";
+            qualityChecks = verifyReminderChecks({
+              action: "cancel",
+              persistedId: found.reminder.id,
+              succeeded: false,
+              detail: "Reminder is missing required snapshot fields",
+            });
+            break;
+          }
           const confirmation = await createDestructiveConfirmation({
             chatId: input.chatId,
             action: "cancel_reminder",
             targetId: found.reminder.id,
             targetLabel: found.reminder.title,
-            targetSnapshot: {
-              id: found.reminder.id,
-              title: found.reminder.title,
-              status: found.reminder.status,
-              dueAt: found.reminder.dueAt.toISOString(),
-            },
+            targetSnapshot,
             now,
           });
-          responseText = `This will cancel reminder "${found.reminder.title}". Reply exactly: CONFIRM ${confirmation.token}`;
+          const preservationNote =
+            scopedExcludedReminderPositions.length === 1
+              ? ` Reminder #${scopedExcludedReminderPositions[0]} will be kept untouched.`
+              : scopedExcludedReminderPositions.length === 2
+                ? ` Reminders #${scopedExcludedReminderPositions[0]} and #${scopedExcludedReminderPositions[1]} will be kept untouched.`
+                : scopedExcludedReminderPositions.length > 2
+                  ? ` Reminders ${scopedExcludedReminderPositions
+                      .slice(0, -1)
+                      .map((p) => `#${p}`)
+                      .join(", ")}, and #${
+                      scopedExcludedReminderPositions[scopedExcludedReminderPositions.length - 1]
+                    } will be kept untouched.`
+                  : "";
+          responseText = `This will cancel reminder "${found.reminder.title}".${preservationNote} Reply exactly: CONFIRM ${confirmation.token}`;
           qualityChecks = verifyReminderChecks({
             action: "cancel",
             persistedId: found.reminder.id,
@@ -1921,7 +3537,7 @@ export async function handleConversationMessage(
           try {
             claimed = await consumeDestructiveConfirmation({
               chatId: input.chatId,
-              token: input.text.trim().replace(/^confirm\s+/i, ""),
+              token: confirmedToken ?? "",
               action: "cancel_reminder",
               targetId: found.reminder.id,
               now,
@@ -1952,16 +3568,14 @@ export async function handleConversationMessage(
         const result = isComplete
           ? await deps.completeReminder(input.chatId, found.reminder.id)
           : await deps.cancelReminder(input.chatId, found.reminder.id, {
-              title: typeof confirmedTargetSnapshot.title === "string"
-                ? confirmedTargetSnapshot.title
-                : found.reminder.title,
-              status: typeof confirmedTargetSnapshot.status === "string"
-                ? confirmedTargetSnapshot.status as typeof found.reminder.status
-                : found.reminder.status,
-              dueAt: typeof confirmedTargetSnapshot.dueAt === "string"
-                ? new Date(confirmedTargetSnapshot.dueAt)
-                : found.reminder.dueAt,
+              title: confirmedTargetSnapshot.title as string,
+              status: confirmedTargetSnapshot.status as typeof found.reminder.status,
+              dueAt: new Date(confirmedTargetSnapshot.dueAt as string),
             });
+        if (result) {
+          contextPatch.lastReminderId = null;
+          contextPatch.lastReminderTitle = null;
+        }
         responseText = result
           ? `Reminder "${result.title}" ${isComplete ? "marked complete" : "cancelled"}.`
           : `Could not ${isComplete ? "complete" : "cancel"} that reminder.`;
@@ -1997,23 +3611,7 @@ export async function handleConversationMessage(
             : null,
         ].filter(Boolean);
 
-        const activeContextSummary = [
-          ctxRecord?.lastIntent ? `Last intent: ${ctxRecord.lastIntent}` : null,
-          ctxRecord?.lastUserMessage ? `Last user message: ${ctxRecord.lastUserMessage.slice(0, 300)}` : null,
-          ctxRecord?.lastAssistantMessage
-            ? `Last assistant reply: ${ctxRecord.lastAssistantMessage.slice(0, 500)}`
-            : null,
-          ctxRecord?.lastBriefId ? `Last brief ID: ${ctxRecord.lastBriefId}` : null,
-          ctxRecord?.lastStoryPosition && ctxRecord.lastStoryTitle
-            ? `Active story: #${ctxRecord.lastStoryPosition} "${ctxRecord.lastStoryTitle}" (${ctxRecord.lastStoryUrl ?? "no URL"})`
-            : null,
-          ctxRecord?.lastDocumentFilename
-            ? `Last document referenced: ${ctxRecord.lastDocumentFilename}`
-            : null,
-          input.repliedText ? `Replied-to message: ${input.repliedText.slice(0, 800)}` : null,
-        ]
-          .filter(Boolean)
-          .join("\n");
+        const activeContextSummary = boundedHistory.summary;
 
         try {
           const system = await deps.loadPrompt("core-agent", {}, "system");
@@ -2112,6 +3710,14 @@ export async function handleConversationMessage(
 
   contextPatch.lastAssistantMessage = responseText.slice(0, 1500);
   await deps.contextStore.upsert(input.chatId, contextPatch);
+  await recordTurnsSafely(
+    deps.contextStore,
+    input.chatId,
+    originalText,
+    responseText,
+    input.messageId,
+    now
+  );
 
   return {
     text: responseText,

@@ -1,19 +1,33 @@
 import assert from "node:assert/strict";
 import { Agent, Response } from "undici";
-import { fetchFeed } from "../src/news/fetch-feed.js";
-import { isSafeToFetch, readStoryPage } from "../src/news/read-story-page.js";
-import {
-  createPinnedLookup,
-  isPublicIpAddress,
-  safeFetchText,
-  SafeFetchError,
-  validateHttpUrl,
-  type HostResolver,
-  type SafeFetchDependencies,
-  type SafeFetchImplementation,
-  type SafeFetchOptions,
+import { installNoExternalFetchTrap, isolateOfflineTestEnv } from "./offline-test-env.js";
+import type {
+  HostResolver,
+  SafeFetchDependencies,
+  SafeFetchImplementation,
+  SafeFetchOptions,
 } from "../src/news/safe-http-fetch.js";
-import { parseFeed } from "../src/news/parse-feed.js";
+
+isolateOfflineTestEnv();
+const fetchTrap = installNoExternalFetchTrap("test-safe-http-fetch");
+
+const [
+  { fetchFeed },
+  { isSafeToFetch, readStoryPage },
+  {
+    createPinnedLookup,
+    isPublicIpAddress,
+    safeFetchText,
+    SafeFetchError,
+    validateHttpUrl,
+  },
+  { parseFeed },
+] = await Promise.all([
+  import("../src/news/fetch-feed.js"),
+  import("../src/news/read-story-page.js"),
+  import("../src/news/safe-http-fetch.js"),
+  import("../src/news/parse-feed.js"),
+]);
 
 const publicV4 = { address: "93.184.216.34", family: 4 as const };
 const publicV6 = { address: "2606:4700:4700::1111", family: 6 as const };
@@ -372,10 +386,15 @@ async function run(): Promise<void> {
     }
   });
 
-  console.log(`\n${passed} security checks passed`);
+  assert.equal(fetchTrap.getAttemptCount(), 0, "Expected 0 outbound fetch attempts");
+  console.log(`\n${passed} security checks passed (0 outbound HTTP requests)`);
 }
 
-run().catch((error: unknown) => {
-  console.error("security test failure:", error);
-  process.exitCode = 1;
-});
+run()
+  .catch((error: unknown) => {
+    console.error("security test failure:", error);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    fetchTrap.restore();
+  });

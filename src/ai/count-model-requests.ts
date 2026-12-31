@@ -54,11 +54,11 @@ export async function getUsageForToday(): Promise<UsageRow[]> {
 }
 
 // Keeps only the models that still look usable right now.
-export function filterModelsWithRoom(
-  models: GeminiModel[],
+export function filterModelsWithRoom<T extends { id: string; requestsPerDay: number }>(
+  models: T[],
   usage: UsageRow[],
   now: Date = new Date()
-): GeminiModel[] {
+): T[] {
   return models.filter((model) => {
     const row = usage.find((u) => u.modelId === model.id);
     if (!row) return true;
@@ -69,4 +69,68 @@ export function filterModelsWithRoom(
     }
     return true;
   });
+}
+
+// In-memory quota-pool-aware RPM and daily counters (avoids DB schema migration
+// while preventing one independent quota pool from blocking unrelated pools).
+const poolMinuteBuckets = new Map<string, number[]>();
+const poolDailyCounts = new Map<string, { quotaDay: string; count: number }>();
+const RPM_WINDOW_MS = 60_000;
+
+export function clearPoolUsageForTest(): void {
+  poolMinuteBuckets.clear();
+  poolDailyCounts.clear();
+}
+
+function poolScopeKey(provider: string, modelId: string, quotaPool: string): string {
+  return `${provider}:${modelId}:${quotaPool}`;
+}
+
+export function recordPoolRequest(
+  provider: string,
+  modelId: string,
+  quotaPool: string,
+  nowMs = Date.now()
+): void {
+  const key = poolScopeKey(provider, modelId, quotaPool);
+  const cutoff = nowMs - RPM_WINDOW_MS;
+  const bucket = (poolMinuteBuckets.get(key) ?? []).filter((ts) => ts > cutoff);
+  bucket.push(nowMs);
+  poolMinuteBuckets.set(key, bucket);
+
+  const day = currentQuotaDay(new Date(nowMs));
+  const current = poolDailyCounts.get(key);
+  if (!current || current.quotaDay !== day) {
+    poolDailyCounts.set(key, { quotaDay: day, count: 1 });
+  } else {
+    current.count += 1;
+  }
+}
+
+export function isPoolWithinRpm(
+  provider: string,
+  modelId: string,
+  quotaPool: string,
+  requestsPerMinute: number,
+  nowMs = Date.now()
+): boolean {
+  if (!Number.isFinite(requestsPerMinute) || requestsPerMinute <= 0) return true;
+  const key = poolScopeKey(provider, modelId, quotaPool);
+  const cutoff = nowMs - RPM_WINDOW_MS;
+  const active = (poolMinuteBuckets.get(key) ?? []).filter((ts) => ts > cutoff);
+  poolMinuteBuckets.set(key, active);
+  return active.length < requestsPerMinute;
+}
+
+export function getPoolDailyCount(
+  provider: string,
+  modelId: string,
+  quotaPool: string,
+  nowMs = Date.now()
+): number {
+  const key = poolScopeKey(provider, modelId, quotaPool);
+  const day = currentQuotaDay(new Date(nowMs));
+  const current = poolDailyCounts.get(key);
+  if (!current || current.quotaDay !== day) return 0;
+  return current.count;
 }

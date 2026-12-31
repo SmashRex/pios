@@ -37,6 +37,9 @@ function parseSimpleFrontmatter(raw: string): { meta: Record<string, unknown>; b
     if (!value) {
       meta[key] = [];
       currentListKey = key;
+    } else if (value === "[]") {
+      meta[key] = [];
+      currentListKey = null;
     } else {
       meta[key] = value.replace(/^["']|["']$/g, "");
       currentListKey = null;
@@ -98,9 +101,18 @@ export async function loadPlaybook(
     );
   }
 
+  const sameStringSet = (a: readonly string[], b: readonly string[]) => {
+    if (a.length !== b.length) return false;
+    const setA = new Set(a);
+    return b.every((item) => setA.has(item));
+  };
+
   const frontmatter: PlaybookFrontmatter = parsedMeta.data;
   if (frontmatter.id !== entry.id) {
     throw new Error(`Playbook ID mismatch: registry has "${entry.id}", file has "${frontmatter.id}"`);
+  }
+  if (frontmatter.name.trim() !== entry.name.trim()) {
+    throw new Error(`Playbook name mismatch for "${entry.id}": registry has "${entry.name}", file has "${frontmatter.name}"`);
   }
   if (frontmatter.status !== entry.status) {
     throw new Error(
@@ -110,6 +122,48 @@ export async function loadPlaybook(
   if (frontmatter.version !== entry.version) {
     throw new Error(
       `Playbook version mismatch for "${entry.id}": registry has "${entry.version}", file has "${frontmatter.version}"`
+    );
+  }
+  if (frontmatter.description.trim() !== entry.description.trim()) {
+    throw new Error(
+      `Playbook description mismatch for "${entry.id}": registry and frontmatter differ`
+    );
+  }
+  if (!sameStringSet(frontmatter.intents, entry.intents)) {
+    throw new Error(
+      `Playbook intents mismatch for "${entry.id}": registry has [${entry.intents.join(", ")}], file has [${frontmatter.intents.join(", ")}]`
+    );
+  }
+  if (
+    frontmatter.requiredCapabilities !== undefined &&
+    !sameStringSet(frontmatter.requiredCapabilities, entry.requiredCapabilities)
+  ) {
+    throw new Error(
+      `Playbook requiredCapabilities mismatch for "${entry.id}": registry has [${entry.requiredCapabilities.join(", ")}], file has [${frontmatter.requiredCapabilities.join(", ")}]`
+    );
+  }
+  if (
+    frontmatter.toolboxAssets !== undefined &&
+    !sameStringSet(frontmatter.toolboxAssets, entry.toolboxAssetIds)
+  ) {
+    throw new Error(
+      `Playbook toolboxAssets mismatch for "${entry.id}": registry has [${entry.toolboxAssetIds.join(", ")}], file has [${frontmatter.toolboxAssets.join(", ")}]`
+    );
+  }
+  if (
+    frontmatter.qualityChecks !== undefined &&
+    !sameStringSet(frontmatter.qualityChecks, entry.qualityCheckIds)
+  ) {
+    throw new Error(
+      `Playbook qualityChecks mismatch for "${entry.id}": registry has [${entry.qualityCheckIds.join(", ")}], file has [${frontmatter.qualityChecks.join(", ")}]`
+    );
+  }
+  if (
+    frontmatter.requiresOwnerApprovalFor !== undefined &&
+    !sameStringSet(frontmatter.requiresOwnerApprovalFor, entry.requiresOwnerApprovalFor)
+  ) {
+    throw new Error(
+      `Playbook requiresOwnerApprovalFor mismatch for "${entry.id}": registry has [${entry.requiresOwnerApprovalFor.join(", ")}], file has [${frontmatter.requiresOwnerApprovalFor.join(", ")}]`
     );
   }
   if (parsedDoc.body.length === 0) {

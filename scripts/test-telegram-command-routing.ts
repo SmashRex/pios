@@ -3,13 +3,13 @@ import { randomUUID } from "node:crypto";
 import type { Update } from "grammy/types";
 import type { BriefResult } from "../src/brief/get-brief.js";
 
-process.env.NODE_ENV = "test";
-process.env.PIOS_DISABLE_DB_PERSISTENCE = "true";
-process.env.DATABASE_URL = "";
+import { installNoExternalFetchTrap, isolateOfflineTestEnv } from "./offline-test-env.js";
+
+isolateOfflineTestEnv();
+const fetchTrap = installNoExternalFetchTrap("test-telegram-command-routing");
 process.env.TELEGRAM_BOT_TOKEN = "123456:TEST_TOKEN";
 process.env.TELEGRAM_OWNER_CHAT_ID1 = "4242";
 process.env.TELEGRAM_WEBHOOK_SECRET = "test-webhook-secret-123456";
-process.env.GEMINI_API_KEY1 = "";
 process.env.DOCUMENTS_ENABLED = "true";
 
 const [{ isDatabaseConfigured }, { buildBot }] = await Promise.all([
@@ -307,8 +307,69 @@ try {
     assert.equal(replies.length, before + 1);
   });
 
-  console.log(`\n${passed} Telegram command-routing tests passed`);
+  await test("/watch remove lists matching watch IDs on ambiguity and resolves exact UUIDs", async () => {
+    const idA = randomUUID();
+    const idB = randomUUID();
+    watchers.splice(
+      0,
+      watchers.length,
+      { id: idA, name: "AI", keywords: ["ai"], enabled: true, createdAt: new Date() },
+      { id: idB, name: "ai", keywords: ["agents"], enabled: true, createdAt: new Date() }
+    );
+    await bot.handleUpdate(update(20, OWNER_CHAT_ID, "/watch remove AI"));
+    const ambiguousReply = replies.at(-1) ?? "";
+    assert.match(ambiguousReply, /Multiple topic watches match/i);
+    assert.ok(ambiguousReply.includes(idA) && ambiguousReply.includes(idB));
+    assert.doesNotMatch(ambiguousReply, /\/confirm\s+[0-9a-f-]{36}/i);
+
+    await bot.handleUpdate(update(21, OWNER_CHAT_ID, `/watch remove ${idB}`));
+    const exactIdReply = replies.at(-1) ?? "";
+    assert.match(exactIdReply, /Confirm removal of topic watch "ai" with \/confirm [0-9a-f-]{36}/i);
+
+    await bot.handleUpdate(update(22, OWNER_CHAT_ID, `/watch remove ${randomUUID()}`));
+    assert.match(replies.at(-1) ?? "", /couldn't find a topic watch with that ID\. No action was taken\./i);
+  });
+
+  await test("/remind command DB failures return safe user-facing responses without crashing", async () => {
+    const failingBot = buildBot({
+      token: "123456:TEST_TOKEN",
+      ownerChatId: OWNER_CHAT_ID,
+      saveIncoming: async () => true,
+      replyAndStore: async (ctx, text) => {
+        replies.push(text);
+        return { chat: { id: ctx.chat?.id ?? OWNER_CHAT_ID }, message_id: 60_000 + replies.length };
+      },
+      listReminders: async () => {
+        throw new Error("ETIMEDOUT secret-db-detail");
+      },
+      findReminderByReference: async () => {
+        throw new Error("ECONNREFUSED secret-db-detail");
+      },
+      createReminder: async () => {
+        throw new Error("db insert failed secret-db-detail");
+      },
+    });
+    failingBot.botInfo = bot.botInfo;
+
+    await failingBot.handleUpdate(update(23, OWNER_CHAT_ID, "/remind cancel 1"));
+    assert.equal(replies.at(-1), "I couldn't cancel that reminder right now. No action was taken.");
+    assert.doesNotMatch(replies.at(-1) ?? "", /secret-db-detail|ECONNREFUSED/);
+
+    await failingBot.handleUpdate(update(24, OWNER_CHAT_ID, "/remind list"));
+    assert.equal(replies.at(-1), "I couldn't read reminders right now. Please try again later.");
+
+    await failingBot.handleUpdate(update(25, OWNER_CHAT_ID, "/remind done 1"));
+    assert.equal(replies.at(-1), "I couldn't complete that reminder right now. No action was taken.");
+
+    await failingBot.handleUpdate(update(26, OWNER_CHAT_ID, "/remind Pay rent tomorrow at 9am"));
+    assert.equal(replies.at(-1), "I couldn't save that reminder right now. Please try again later.");
+  });
+
+  assert.equal(fetchTrap.getAttemptCount(), 0, "Expected 0 outbound fetch attempts");
+  console.log(`\n${passed} Telegram command-routing tests passed (0 outbound HTTP requests)`);
 } catch (error) {
   console.error("Telegram command-routing test failure:", error);
   process.exitCode = 1;
+} finally {
+  fetchTrap.restore();
 }

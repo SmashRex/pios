@@ -36,19 +36,67 @@ export async function deleteTopicWatcher(name: string): Promise<boolean> {
   return deleted.length > 0;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isValidTopicWatchId(id: string): boolean {
+  return typeof id === "string" && UUID_RE.test(id.trim());
+}
+
+export type ExpectedTopicWatchSnapshot = {
+  name?: string;
+  keywords?: string[];
+  enabled?: boolean;
+};
+
+export function buildTopicWatchDeleteConditions(
+  id: string,
+  expected?: ExpectedTopicWatchSnapshot
+) {
+  const conditions = [eq(topicWatchers.id, id.trim())];
+  if (expected?.name !== undefined) {
+    conditions.push(eq(topicWatchers.name, expected.name));
+  }
+  if (expected?.enabled !== undefined) {
+    conditions.push(eq(topicWatchers.enabled, expected.enabled));
+  }
+  if (expected?.keywords !== undefined) {
+    const normalizedExpected = [...expected.keywords]
+      .map((keyword) => keyword.trim())
+      .sort();
+    if (normalizedExpected.length === 0) {
+      conditions.push(sql`cardinality(${topicWatchers.keywords}) = 0`);
+    } else {
+      const expectedArray = sql`ARRAY[${sql.join(
+        normalizedExpected.map((keyword) => sql`${keyword}`),
+        sql`, `
+      )}]::text[]`;
+      conditions.push(
+        sql`(SELECT COALESCE(array_agg(btrim(k) ORDER BY btrim(k)), ARRAY[]::text[]) FROM unnest(${topicWatchers.keywords}) AS k) = ${expectedArray}`
+      );
+    }
+  }
+  return conditions;
+}
+
 export async function getTopicWatcherById(id: string): Promise<TopicWatcher | null> {
+  if (!isValidTopicWatchId(id)) return null;
   const rows = await db
     .select()
     .from(topicWatchers)
-    .where(eq(topicWatchers.id, id))
+    .where(eq(topicWatchers.id, id.trim()))
     .limit(1);
   return rows[0] ?? null;
 }
 
-export async function deleteTopicWatcherById(id: string): Promise<boolean> {
+export async function deleteTopicWatcherById(
+  id: string,
+  expected?: ExpectedTopicWatchSnapshot
+): Promise<boolean> {
+  if (!isValidTopicWatchId(id)) return false;
+  const conditions = buildTopicWatchDeleteConditions(id, expected);
   const deleted = await db
     .delete(topicWatchers)
-    .where(eq(topicWatchers.id, id))
+    .where(and(...conditions))
     .returning({ id: topicWatchers.id });
   return deleted.length > 0;
 }

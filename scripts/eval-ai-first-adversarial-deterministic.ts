@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { resolveIntent } from "../src/intelligence/interaction/intent-resolver.js";
-import { resolvePlaybookForIntent } from "../src/intelligence/playbooks/resolver.js";
+import { installNoExternalFetchTrap, isolateOfflineTestEnv } from "./offline-test-env.js";
 
-process.env.NODE_ENV = "test";
-process.env.PIOS_DISABLE_DB_PERSISTENCE = "true";
-process.env.DATABASE_URL = "";
-process.env.GEMINI_API_KEY1 = "";
+isolateOfflineTestEnv();
+const fetchTrap = installNoExternalFetchTrap("eval-ai-first-adversarial-deterministic");
+
+const [{ resolveIntent }, { resolvePlaybookForIntent }] = await Promise.all([
+  import("../src/intelligence/interaction/intent-resolver.js"),
+  import("../src/intelligence/playbooks/resolver.js"),
+]);
 
 type Example = {
   id: string;
@@ -69,6 +71,20 @@ for (const example of dataset.examples) {
   });
 }
 
+const dryRun = process.argv.includes("--dry-run");
+const forceOverwrite = process.argv.includes("--force");
+const outIdx = process.argv.indexOf("--out");
+const explicitOutPath = outIdx >= 0 ? process.argv[outIdx + 1]?.trim() : undefined;
+if (outIdx >= 0 && !explicitOutPath) {
+  throw new Error("--out requires a target file path");
+}
+
+const invalidPredictions = detailed.filter((row) => row.predictedIntent === "INVALID").length;
+const generalConversationFallbackCount = detailed.filter(
+  (row) => row.expectedIntent !== "GENERAL_CONVERSATION" && row.predictedIntent === "GENERAL_CONVERSATION"
+).length;
+const unmatchedFallbackCount = invalidPredictions + generalConversationFallbackCount;
+
 const report = {
   datasetVersion: dataset.version,
   datasetCount: dataset.examples.length,
@@ -81,15 +97,34 @@ const report = {
       Object.values(categoryStats).reduce((sum, stats) => sum + stats.clarificationCorrect, 0) / dataset.examples.length,
     playbookSelectionAccuracy:
       Object.values(categoryStats).reduce((sum, stats) => sum + stats.playbookCorrect, 0) / dataset.examples.length,
+    invalidPredictions,
+    invalidPredictionRate: invalidPredictions / dataset.examples.length,
+    generalConversationFallbackCount,
+    generalConversationFallbackRate: generalConversationFallbackCount / dataset.examples.length,
+    unmatchedFallbackCount,
+    unmatchedFallbackRate: unmatchedFallbackCount / dataset.examples.length,
   },
   categoryStats,
   detailed,
 };
 
-await mkdir(new URL("../eval/reports/", import.meta.url), { recursive: true });
-await writeFile(
-  new URL("../eval/reports/ai-first-adversarial-deterministic.v1.json", import.meta.url),
-  JSON.stringify(report, null, 2)
-);
+if (!dryRun) {
+  const { access } = await import("node:fs/promises");
+  const targetUrl = explicitOutPath
+    ? explicitOutPath
+    : new URL("../eval/reports/ai-first-adversarial-deterministic.v1.json", import.meta.url);
+  const exists = await access(targetUrl).then(() => true, () => false);
+  if (exists && !forceOverwrite) {
+    throw new Error(
+      `Refusing to overwrite existing eval report "${String(targetUrl)}". Pass --out <new-path>, --dry-run, or explicit --force.`
+    );
+  }
+  if (!explicitOutPath) {
+    await mkdir(new URL("../eval/reports/", import.meta.url), { recursive: true });
+  }
+  await writeFile(targetUrl, JSON.stringify(report, null, 2));
+}
 
-console.log(JSON.stringify(report.metrics, null, 2));
+assert.equal(fetchTrap.getAttemptCount(), 0, "Expected 0 outbound fetch attempts");
+fetchTrap.restore();
+console.log(JSON.stringify({ dryRun, ...report.metrics }, null, 2));

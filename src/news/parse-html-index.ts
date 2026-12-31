@@ -57,16 +57,36 @@ export function parseHtmlIndex(html: string, baseUrl: string, maxItems = 30): Fe
     if (!canonicalUrl || seen.has(canonicalUrl)) return;
     seen.add(canonicalUrl);
 
-    const parent = $(el).closest("article, li, div");
-    const rawSummary = parent.find("p").first().text();
-    const summary = htmlToPlainText(rawSummary, 600) ?? null;
+    const card = $(el).closest("article");
+    const parent = card.length > 0 ? card : $(el).closest("li, div");
+
+    let publishedAt: Date | null = null;
+    const rawDatetime = parent.find("time[datetime]").first().attr("datetime")?.trim();
+    if (rawDatetime) {
+      const parsedDate = new Date(rawDatetime);
+      if (!Number.isNaN(parsedDate.getTime())) {
+        publishedAt = parsedDate;
+      }
+    }
+
+    let summary: string | null = null;
+    parent.find("p").each((_, pEl) => {
+      if (summary) return;
+      if ($(pEl).find("time").length > 0 && $(pEl).text().trim() === $(pEl).find("time").text().trim()) {
+        return;
+      }
+      const candidate = htmlToPlainText($(pEl).text(), 600);
+      if (candidate && candidate.length >= 18 && candidate !== title) {
+        summary = candidate;
+      }
+    });
 
     items.push({
       url: resolved.href,
       canonicalUrl,
       title,
-      summary: summary && summary !== title ? summary : null,
-      publishedAt: null,
+      summary,
+      publishedAt,
     });
   });
 

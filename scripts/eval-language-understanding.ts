@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { resolveIntent } from "../src/intelligence/interaction/intent-resolver.js";
-import { resolvePlaybookForIntent } from "../src/intelligence/playbooks/resolver.js";
+import { installNoExternalFetchTrap, isolateOfflineTestEnv } from "./offline-test-env.js";
 
-process.env.NODE_ENV = "test";
-process.env.PIOS_DISABLE_DB_PERSISTENCE = "true";
-process.env.DATABASE_URL = "";
-process.env.GEMINI_API_KEY1 = "";
+isolateOfflineTestEnv();
+const fetchTrap = installNoExternalFetchTrap("eval-language-understanding");
 process.env.TELEGRAM_BOT_TOKEN = "";
 process.env.TELEGRAM_OWNER_CHAT_ID1 = "4242";
+
+const [{ resolveIntent }, { resolvePlaybookForIntent }] = await Promise.all([
+  import("../src/intelligence/interaction/intent-resolver.js"),
+  import("../src/intelligence/playbooks/resolver.js"),
+]);
 
 type DatasetExample = {
   id: string;
@@ -91,6 +93,13 @@ function metrics(labels: string[], rows: Array<{ actual: string; predicted: stri
 async function main() {
   const runName = process.argv.includes("--after") ? "after" : "baseline";
   const runVersion = process.argv.includes("--after") ? "2" : "1";
+  const dryRun = process.argv.includes("--dry-run");
+  const forceOverwrite = process.argv.includes("--force");
+  const outIdx = process.argv.indexOf("--out");
+  const explicitOutPath = outIdx >= 0 ? process.argv[outIdx + 1]?.trim() : undefined;
+  if (outIdx >= 0 && !explicitOutPath) {
+    throw new Error("--out requires a target file path");
+  }
   const datasetPath = new URL("../eval/language-understanding.v1.json", import.meta.url);
   const dataset = JSON.parse(await readFile(datasetPath, "utf8")) as Dataset;
   assert.ok(dataset.examples.length >= 200, `Dataset has ${dataset.examples.length} examples; expected at least 200`);
@@ -151,6 +160,11 @@ async function main() {
   const playbookCorrect = detailed.filter((row) => row.playbookCorrect).length / detailed.length;
   const clarificationCorrect = detailed.filter((row) => row.clarificationCorrect).length / detailed.length;
   const contextCorrect = detailed.filter((row) => row.contextCorrect).length / detailed.length;
+  const invalidPredictions = detailed.filter((row) => row.predictedIntent === "INVALID").length;
+  const generalConversationFallbackCount = detailed.filter(
+    (row) => row.expectedIntent !== "GENERAL_CONVERSATION" && row.predictedIntent === "GENERAL_CONVERSATION"
+  ).length;
+  const unmatchedFallbackCount = invalidPredictions + generalConversationFallbackCount;
 
   const report = {
     runName,
@@ -171,19 +185,37 @@ async function main() {
       playbookSelectionAccuracy: playbookCorrect,
       clarificationAccuracy: clarificationCorrect,
       contextualReferenceAccuracy: contextCorrect,
-      invalidPredictions: detailed.filter((row) => row.predictedIntent === "INVALID").length,
+      invalidPredictions,
+      invalidPredictionRate: detailed.length === 0 ? 0 : invalidPredictions / detailed.length,
+      generalConversationFallbackCount,
+      generalConversationFallbackRate:
+        detailed.length === 0 ? 0 : generalConversationFallbackCount / detailed.length,
+      unmatchedFallbackCount,
+      unmatchedFallbackRate: detailed.length === 0 ? 0 : unmatchedFallbackCount / detailed.length,
     },
     weakest,
     detailed,
   };
 
-  await mkdir(new URL("../eval/reports/", import.meta.url), { recursive: true });
-  await writeFile(
-    new URL(`../eval/reports/language-understanding-${runName}.json`, import.meta.url),
-    JSON.stringify(report, null, 2)
-  );
+  if (!dryRun) {
+    const { access } = await import("node:fs/promises");
+    const targetUrl = explicitOutPath
+      ? explicitOutPath
+      : new URL(`../eval/reports/language-understanding-${runName}.json`, import.meta.url);
+    const exists = await access(targetUrl).then(() => true, () => false);
+    if (exists && !forceOverwrite) {
+      throw new Error(
+        `Refusing to overwrite existing eval report "${String(targetUrl)}". Pass --out <new-path>, --dry-run, or explicit --force.`
+      );
+    }
+    if (!explicitOutPath) {
+      await mkdir(new URL("../eval/reports/", import.meta.url), { recursive: true });
+    }
+    await writeFile(targetUrl, JSON.stringify(report, null, 2));
+  }
 
   console.log(JSON.stringify({
+    dryRun,
     datasetVersion: dataset.version,
     examples: dataset.examples.length,
     accuracy: report.metrics.accuracy,
@@ -192,8 +224,14 @@ async function main() {
     playbookSelectionAccuracy: playbookCorrect,
     clarificationAccuracy: clarificationCorrect,
     contextualReferenceAccuracy: contextCorrect,
+    invalidPredictions,
+    generalConversationFallbackCount,
+    unmatchedFallbackCount,
+    unmatchedFallbackRate: report.metrics.unmatchedFallbackRate,
     weakExamples: weakest.length,
   }, null, 2));
 }
 
 await main();
+assert.equal(fetchTrap.getAttemptCount(), 0, "Expected 0 outbound fetch attempts");
+fetchTrap.restore();

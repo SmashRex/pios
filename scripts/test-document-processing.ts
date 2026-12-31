@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import JSZip from "jszip";
-import { extractDocument, MAX_DOCUMENT_BYTES } from "../src/documents/extract-document.js";
-import { sendResendEmail } from "../src/email/resend-client.js";
+import { installNoExternalFetchTrap, isolateOfflineTestEnv } from "./offline-test-env.js";
+
+isolateOfflineTestEnv();
+const fetchTrap = installNoExternalFetchTrap("test-document-processing");
+
+const [{ extractDocument, MAX_DOCUMENT_BYTES }, { sendResendEmail }] = await Promise.all([
+  import("../src/documents/extract-document.js"),
+  import("../src/email/resend-client.js"),
+]);
 
 async function makeDocx(): Promise<Buffer> {
   const zip = new JSZip();
@@ -82,7 +89,6 @@ async function main(): Promise<void> {
   );
   console.log("PASS malformed, spoofed, empty and oversized document rejection");
 
-  const originalFetch = globalThis.fetch;
   let capturedHeaders: Headers | undefined;
   let capturedBody: Record<string, unknown> | undefined;
   globalThis.fetch = async (_input, init) => {
@@ -100,15 +106,20 @@ async function main(): Promise<void> {
       idempotencyKey: "brief:2026-12-26:email",
     });
   } finally {
-    globalThis.fetch = originalFetch;
+    fetchTrap.reinstall();
   }
   assert.equal(capturedHeaders?.get("authorization"), "Bearer test-api-key");
   assert.equal(capturedHeaders?.get("idempotency-key"), "brief:2026-12-26:email");
   assert.equal(capturedBody?.text, "Stored evidence only.");
-  console.log("PASS Resend adapter request and idempotency key with mocked transport");
+  assert.equal(fetchTrap.getAttemptCount(), 0, "Expected 0 outbound fetch attempts");
+  console.log("PASS Resend adapter request and idempotency key with mocked transport (0 outbound HTTP requests)");
 }
 
-main().catch((error: unknown) => {
-  console.error("document processing test failed:", error);
-  process.exitCode = 1;
-});
+main()
+  .catch((error: unknown) => {
+    console.error("document processing test failed:", error);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    fetchTrap.restore();
+  });

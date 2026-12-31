@@ -46,6 +46,8 @@ export type StoryReference = z.infer<typeof storyReferenceSchema>;
 export const documentReferenceSchema = z.object({
   documentId: z.string().uuid().nullable().default(null),
   query: z.string().max(120).nullable().default(null),
+  position: z.number().int().min(1).max(20).nullable().optional(),
+  sectionQuery: z.string().max(120).nullable().optional(),
   refersToPrevious: z.boolean().default(false),
 });
 

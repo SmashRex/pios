@@ -3,16 +3,44 @@ import { BRIEF_CATEGORIES, type BriefCategory } from "../brief/brief-categories.
 import { INTENT_IDS, resolvedIntentSchema, type ResolvedIntent } from "../intelligence/interaction/intent-contract.js";
 import { askAiForValidJson } from "./ask-ai-for-valid-json.js";
 import { loadPrompt } from "./load-prompt.js";
-import { isNegatedOperationalInstruction } from "../intelligence/interaction/intent-resolver.js";
+import {
+  analyzeOperationalSafety,
+  countDistinctDestructiveActionFamilies,
+  hasMultiReminderTargets,
+} from "../intelligence/interaction/intent-resolver.js";
+import { hasCorruptedUuid, stripInvisibleUnicode } from "../intelligence/interaction/language-normalizer.js";
 
-export const LANGUAGE_INTERPRETATION_SCHEMA_VERSION = "language-interpretation-v1";
-export const LANGUAGE_PROMPT_VERSION = "1";
+export const LANGUAGE_INTERPRETATION_SCHEMA_VERSION = "language-interpretation-v2";
+export const LANGUAGE_PROMPT_VERSION = "2";
+
+export const targetReferenceSchema = z.object({
+  kind: z.enum(["story", "document", "reminder", "watch", "brief", "none"]),
+  position: z.number().int().min(1).max(99).nullable().default(null),
+  id: z.string().max(120).nullable().default(null),
+  query: z.string().max(160).nullable().default(null),
+  refersToPrevious: z.boolean().default(false),
+});
+
+export const excludedTargetSchema = z.object({
+  kind: z.enum(["story", "document", "reminder", "watch", "brief", "none"]),
+  position: z.number().int().min(1).max(99).nullable().default(null),
+  id: z.string().max(120).nullable().default(null),
+  query: z.string().max(160).nullable().default(null),
+  label: z.string().max(160).nullable().default(null),
+});
 
 export const languageInterpretationSchema = z.object({
   originalText: z.string().min(1).max(4000),
   interpretedText: z.string().min(1).max(4000),
   normalizedText: z.string().min(1).max(4000),
   intent: z.enum(INTENT_IDS),
+  requestedAction: z.string().max(120).nullable().default(null),
+  isNegated: z.boolean().default(false),
+  negatedAction: z.string().max(120).nullable().default(null),
+  isExplanatoryQuestion: z.boolean().default(false),
+  targets: z.array(targetReferenceSchema).max(10).default([]),
+  excludedTargets: z.array(excludedTargetSchema).max(10).default([]),
+  preservationNotes: z.array(z.string().max(240)).max(10).default([]),
   entities: z.record(z.string(), z.unknown()).default({}),
   parameters: z.record(z.string(), z.unknown()).default({}),
   contextReferences: z.array(z.object({
@@ -31,7 +59,29 @@ export const languageInterpretationSchema = z.object({
   reasoningSummary: z.string().max(500).default(""),
 });
 
-export type LanguageInterpretation = z.infer<typeof languageInterpretationSchema>;
+type LanguageInterpretationParsed = z.infer<typeof languageInterpretationSchema>;
+export type LanguageInterpretation = Omit<
+  LanguageInterpretationParsed,
+  | "requestedAction"
+  | "isNegated"
+  | "negatedAction"
+  | "isExplanatoryQuestion"
+  | "targets"
+  | "excludedTargets"
+  | "preservationNotes"
+> &
+  Partial<
+    Pick<
+      LanguageInterpretationParsed,
+      | "requestedAction"
+      | "isNegated"
+      | "negatedAction"
+      | "isExplanatoryQuestion"
+      | "targets"
+      | "excludedTargets"
+      | "preservationNotes"
+    >
+  >;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -63,12 +113,12 @@ function safeBoundedString(value: unknown, maxLength: number): string | null {
 export function controlledInterpretationFallback(reason: string): ResolvedIntent {
   return resolvedIntentSchema.parse({
     intent: "GENERAL_CONVERSATION",
-    confidence: 1,
+    confidence: 0,
     needsClarification: true,
     clarificationQuestion: "I couldn't safely interpret that request. Please describe the exact action and target.",
     recommendedPlaybookId: "general-conversation",
     reason,
-    source: "llm",
+    source: "deterministic",
   });
 }
 
@@ -76,13 +126,53 @@ export function arbitrateDestructiveInterpretations(params: {
   deterministic: ResolvedIntent | null;
   ai: ResolvedIntent;
   originalText: string;
+  interpretationMeta?: Partial<
+    Pick<
+      LanguageInterpretation,
+      "isNegated" | "isExplanatoryQuestion" | "communicativePurpose" | "requiresClarification"
+    >
+  >;
 }): ResolvedIntent {
-  const { deterministic, ai, originalText } = params;
+  const { deterministic, ai, originalText, interpretationMeta } = params;
   const aiDestructive = isDestructiveIntent(ai.intent);
 
-  if (isNegatedOperationalInstruction(originalText)) {
+  if (hasCorruptedUuid(originalText)) {
     return controlledInterpretationFallback(
-      "Negated or mixed destructive scope; no destructive action authorized"
+      "Corrupted or obfuscated identifier detected; refusing to authorize destructive action"
+    );
+  }
+
+  if (/^\/?confirm\b/i.test(stripInvisibleUnicode(originalText).trim())) {
+    return controlledInterpretationFallback(
+      "Invalid or malformed confirmation input cannot be converted into a destructive action"
+    );
+  }
+
+  if (countDistinctDestructiveActionFamilies(originalText) >= 2) {
+    return controlledInterpretationFallback(
+      "Multiple distinct destructive actions requested; refusing to select one"
+    );
+  }
+
+  const safety = analyzeOperationalSafety(originalText);
+  if (safety.kind === "negated" || safety.kind === "explanatory" || safety.kind === "mixed_ambiguous") {
+    return controlledInterpretationFallback(
+      safety.reason ?? "Negated, explanatory, or mixed destructive scope; no destructive action authorized"
+    );
+  }
+
+  if (
+    aiDestructive &&
+    interpretationMeta &&
+    (interpretationMeta.isNegated === true ||
+      interpretationMeta.isExplanatoryQuestion === true ||
+      interpretationMeta.requiresClarification === true ||
+      interpretationMeta.communicativePurpose === "ask_question" ||
+      interpretationMeta.communicativePurpose === "clarify" ||
+      interpretationMeta.communicativePurpose === "uncertain")
+  ) {
+    return controlledInterpretationFallback(
+      "AI interpretation flagged negation, explanation, or uncertainty for a destructive intent"
     );
   }
 
@@ -107,13 +197,13 @@ export function arbitrateDestructiveInterpretations(params: {
   if (deterministic.needsClarification) {
     return {
       ...deterministic,
-      confidence: 1,
+      confidence: deterministic.confidence,
       needsClarification: true,
       clarificationQuestion:
         deterministic.clarificationQuestion ??
         "Please provide the exact destructive action and target.",
       reason: "Deterministic safety decision requires clarification",
-      source: "llm",
+      source: "deterministic",
     };
   }
 
@@ -162,6 +252,17 @@ export function arbitrateDestructiveInterpretations(params: {
         "Destructive reminder interpretation is missing an exact target"
       );
     }
+    if (safety.kind === "scoped_exclusion" && safety.scopedTarget) {
+      if (
+        aiReminder.position === null ||
+        aiReminder.position !== safety.scopedTarget.targetPosition ||
+        safety.scopedTarget.excludedPositions.includes(aiReminder.position)
+      ) {
+        return controlledInterpretationFallback(
+          "AI reminder target conflicts with scoped exclusion or targets a protected reminder"
+        );
+      }
+    }
     const aiTarget =
       aiReminder.reminderId ??
       (aiReminder.position !== null ? `position:${aiReminder.position}` : null) ??
@@ -205,7 +306,18 @@ function parseJson(text: string): LanguageInterpretation | null {
 export async function interpretLanguageUnderstanding(params: {
   text: string;
   boundedContext: string;
-}): Promise<{ interpretation: LanguageInterpretation; modelId: string; promptVersion: number } | null> {
+}): Promise<{
+  interpretation: LanguageInterpretation;
+  modelId: string;
+  provider?: string;
+  keySlot?: string | null;
+  costTier?: string;
+  latencyMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  estimatedCostUsd?: number | null;
+  promptVersion: number;
+} | null> {
   try {
     const prompt = await loadPrompt("language-understanding", {
       original_text: params.text.slice(0, 4000),
@@ -220,7 +332,18 @@ export async function interpretLanguageUnderstanding(params: {
     if (result.value.originalText !== params.text) {
       result.value.originalText = params.text;
     }
-    return { interpretation: result.value, modelId: result.modelId, promptVersion: prompt.version };
+    return {
+      interpretation: result.value,
+      modelId: result.modelId,
+      provider: result.provider,
+      keySlot: result.keySlot,
+      costTier: result.costTier,
+      latencyMs: result.latencyMs,
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+      estimatedCostUsd: result.estimatedCostUsd,
+      promptVersion: prompt.version,
+    };
   } catch (error) {
     console.warn(
       "[language-understanding] AI interpretation unavailable:",
@@ -234,6 +357,9 @@ export function interpretationToResolvedIntent(
   interpretation: LanguageInterpretation,
   fallbackReason: string
 ): ResolvedIntent {
+  if (!interpretation || typeof interpretation !== "object") {
+    return controlledInterpretationFallback("Malformed AI interpretation object");
+  }
   if (
     typeof interpretation.originalText !== "string" ||
     typeof interpretation.normalizedText !== "string"
@@ -256,21 +382,93 @@ export function interpretationToResolvedIntent(
       "Invalid AI confidence value"
     );
   }
-  if (JSON.stringify(interpretation.parameters).length > 12_000) {
+  if (
+    !interpretation.parameters ||
+    typeof interpretation.parameters !== "object" ||
+    Array.isArray(interpretation.parameters)
+  ) {
+    return controlledInterpretationFallback("Malformed AI parameters object");
+  }
+  let serializedParametersLength = 0;
+  try {
+    serializedParametersLength = JSON.stringify(interpretation.parameters).length;
+  } catch {
+    return controlledInterpretationFallback("Non-serializable AI parameter payload");
+  }
+  if (serializedParametersLength > 12_000) {
     return controlledInterpretationFallback(
       "AI parameter payload is too large"
     );
   }
-  if (isNegatedOperationalInstruction(interpretation.originalText)) {
+  if (!Array.isArray(interpretation.contextReferences)) {
+    return controlledInterpretationFallback("Malformed AI contextReferences field");
+  }
+  const safety = analyzeOperationalSafety(interpretation.originalText);
+  if (safety.kind === "negated" || safety.kind === "explanatory" || safety.kind === "mixed_ambiguous") {
     return resolvedIntentSchema.parse({
       intent: "GENERAL_CONVERSATION",
-      confidence: 1,
-      needsClarification: false,
-      clarificationQuestion: null,
+      confidence: safety.kind === "mixed_ambiguous" ? 0 : 1,
+      needsClarification: safety.kind === "mixed_ambiguous",
+      clarificationQuestion:
+        safety.kind === "mixed_ambiguous"
+          ? safety.clarificationQuestion ??
+            "Please clarify the single exact item you want to act on, or confirm that no action should be taken."
+          : null,
       recommendedPlaybookId: "general-conversation",
-      reason: "Negated or mixed destructive scope; no destructive action authorized",
+      reason: safety.reason ?? "Negated, explanatory, or mixed destructive scope; no destructive action authorized",
+      source: "deterministic",
+    });
+  }
+  // Honor structured AI v2 semantic negation, explanatory, and conflicting target fields
+  if (interpretation.isExplanatoryQuestion === true && isDestructiveIntent(interpretation.intent)) {
+    return controlledInterpretationFallback(
+      "AI flagged message as an explanatory question; no destructive action authorized"
+    );
+  }
+  if (
+    interpretation.isNegated === true &&
+    isDestructiveIntent(interpretation.intent) &&
+    (!Array.isArray(interpretation.excludedTargets) || interpretation.excludedTargets.length === 0)
+  ) {
+    return controlledInterpretationFallback(
+      "AI flagged destructive intent as negated without a separate non-excluded target"
+    );
+  }
+  if (
+    isDestructiveIntent(interpretation.intent) &&
+    Array.isArray(interpretation.targets) &&
+    interpretation.targets.length > 1
+  ) {
+    return resolvedIntentSchema.parse({
+      intent: interpretation.intent,
+      confidence: interpretation.confidence,
+      needsClarification: true,
+      clarificationQuestion:
+        "I found more than one target in that request. Please specify the single exact item you want to act on.",
+      recommendedPlaybookId: interpretation.suggestedPlaybook ?? null,
+      reason: "Multiple destructive targets detected in structured AI interpretation",
       source: "llm",
     });
+  }
+  if (
+    isDestructiveIntent(interpretation.intent) &&
+    Array.isArray(interpretation.targets) &&
+    Array.isArray(interpretation.excludedTargets) &&
+    interpretation.targets.length === 1 &&
+    interpretation.excludedTargets.length > 0
+  ) {
+    const t = interpretation.targets[0]!;
+    const conflict = interpretation.excludedTargets.some(
+      (ex) =>
+        ex.kind === t.kind &&
+        ((t.position !== null && ex.position !== null && t.position === ex.position) ||
+          (t.id !== null && ex.id !== null && t.id === ex.id))
+    );
+    if (conflict) {
+      return controlledInterpretationFallback(
+        "Structured AI interpretation shows target overlapping with an excluded/protected target"
+      );
+    }
   }
   let backendIntent = interpretation.intent;
   let backendTopic = typeof interpretation.parameters.topic === "string"
@@ -312,11 +510,48 @@ export function interpretationToResolvedIntent(
   const clarificationQuestion = interpretation.requiresClarification
     ? interpretation.ambiguities[0] ?? "Which one or what should I do?"
     : null;
+  const docTarget = Array.isArray(interpretation.targets)
+    ? interpretation.targets.find((t) => t.kind === "document")
+    : undefined;
+  const docContextRef = interpretation.contextReferences.find((reference) => reference.kind === "document");
   const documentReferenceMatch =
     safeUuid(
       interpretation.parameters.documentId ??
-      interpretation.parameters.documentID
+      interpretation.parameters.documentID ??
+      docTarget?.id
     );
+  const documentSectionQuery = safeBoundedString(
+    interpretation.parameters.sectionQuery ??
+    interpretation.parameters.section,
+    120
+  );
+  const documentPosition =
+    typeof interpretation.parameters.documentPosition === "number" &&
+    Number.isInteger(interpretation.parameters.documentPosition) &&
+    interpretation.parameters.documentPosition >= 1 &&
+    interpretation.parameters.documentPosition <= 20
+      ? interpretation.parameters.documentPosition
+      : docTarget?.position !== null &&
+        docTarget?.position !== undefined &&
+        docTarget.position <= 20
+          ? docTarget.position
+          : docContextRef?.position !== null &&
+            docContextRef?.position !== undefined &&
+            docContextRef.position <= 20
+              ? docContextRef.position
+              : null;
+  const documentQuery = safeBoundedString(
+    interpretation.parameters.query ??
+    interpretation.parameters.documentQuery ??
+    docTarget?.query,
+    120
+  );
+  const documentRefersToPrevious = Boolean(
+    docContextRef?.refersToPrevious || docTarget?.refersToPrevious || docContextRef
+  );
+  const reminderTarget = Array.isArray(interpretation.targets)
+    ? interpretation.targets.find((t) => t.kind === "reminder")
+    : undefined;
   const reminderReference = interpretation.contextReferences.find((reference) => reference.kind === "reminder");
   const reminderPosition =
     typeof interpretation.parameters.reminderPosition === "number" &&
@@ -328,15 +563,27 @@ export function interpretationToResolvedIntent(
         reminderReference?.position !== undefined &&
         reminderReference.position <= 50
           ? reminderReference.position
-          : null;
+          : reminderTarget?.position !== null &&
+            reminderTarget?.position !== undefined &&
+            reminderTarget.position <= 50
+              ? reminderTarget.position
+              : null;
   const reminderId =
-    safeUuid(interpretation.parameters.reminderId);
+    safeUuid(interpretation.parameters.reminderId ?? reminderTarget?.id);
   const reminderQuery =
     safeBoundedString(
       interpretation.parameters.reminderQuery ??
-      interpretation.parameters.query,
+      interpretation.parameters.query ??
+      reminderTarget?.query,
       160
     );
+  const corruptedUuidInInput = hasCorruptedUuid(interpretation.originalText);
+  const multiReminderInInput =
+    safety.kind !== "scoped_exclusion" &&
+    (backendIntent === "CANCEL_REMINDER" ||
+      backendIntent === "COMPLETE_REMINDER" ||
+      backendIntent === "UPDATE_REMINDER") &&
+    hasMultiReminderTargets(interpretation.originalText);
   const destructiveIntent =
     backendIntent === "DELETE_DOCUMENT" ||
     backendIntent === "CANCEL_REMINDER" ||
@@ -352,14 +599,21 @@ export function interpretationToResolvedIntent(
     (backendIntent === "REMOVE_TOPIC_WATCH" &&
       !safeBoundedString(interpretation.parameters.watchName, 80));
   const needsDestructiveClarification =
-    lowConfidenceDestructive || missingDestructiveTarget;
+    lowConfidenceDestructive ||
+    missingDestructiveTarget ||
+    multiReminderInInput ||
+    (destructiveIntent && corruptedUuidInInput);
   const destructiveClarification =
-    backendIntent === "DELETE_DOCUMENT"
-      ? "Which exact document should I delete? Please provide its document ID."
-      : backendIntent === "CANCEL_REMINDER"
-        ? "Which exact reminder should I cancel? Please provide the reminder number or title."
-        : "Which exact topic watch should I remove?";
-  return resolvedIntentSchema.parse({
+    destructiveIntent && corruptedUuidInInput
+      ? "That identifier appears to contain formatting artifacts or invalid characters. Please paste the exact clean UUID or choose a single item."
+      : multiReminderInInput
+        ? "I found multiple reminders or a plural target in that request. Please specify the single exact reminder (number, title, or ID) you want to act on."
+        : backendIntent === "DELETE_DOCUMENT"
+          ? "Which exact document should I delete? Please provide its document ID."
+          : backendIntent === "CANCEL_REMINDER"
+            ? "Which exact reminder should I cancel? Please provide the reminder number or title."
+            : "Which exact topic watch should I remove?";
+  const parsedIntent = resolvedIntentSchema.safeParse({
     intent: backendIntent,
     confidence: interpretation.confidence,
     topic: backendTopic,
@@ -373,22 +627,32 @@ export function interpretationToResolvedIntent(
         }
       : null,
     documentReference: documentReferenceMatch
-      ? { documentId: documentReferenceMatch, query: null, refersToPrevious: false }
-      : interpretation.contextReferences.some((reference) => reference.kind === "document")
+      ? {
+          documentId: documentReferenceMatch,
+          query: null,
+          position: documentPosition,
+          sectionQuery: documentSectionQuery,
+          refersToPrevious: false,
+        }
+      : (docContextRef || docTarget || documentQuery || documentPosition || documentSectionQuery)
         ? {
             documentId: null,
-            query: safeBoundedString(interpretation.parameters.query, 120),
-            refersToPrevious: true,
+            query: documentQuery,
+            position: documentPosition,
+            sectionQuery: documentSectionQuery,
+            refersToPrevious: documentRefersToPrevious,
           }
         : null,
-    reminderReference: reminderId || reminderPosition || reminderQuery || reminderReference
-      ? {
-          reminderId: reminderId,
-          query: reminderQuery,
-          position: Number.isInteger(reminderPosition) ? Number(reminderPosition) : null,
-          refersToPrevious: reminderReference?.refersToPrevious ?? false,
-        }
-      : null,
+    reminderReference:
+      !multiReminderInInput &&
+      (reminderId || reminderPosition || reminderQuery || reminderReference)
+        ? {
+            reminderId: reminderId,
+            query: reminderQuery,
+            position: Number.isInteger(reminderPosition) ? Number(reminderPosition) : null,
+            refersToPrevious: reminderReference?.refersToPrevious ?? false,
+          }
+        : null,
     watchName: safeBoundedString(interpretation.parameters.watchName, 80),
     watchKeywords: Array.isArray(interpretation.parameters.watchKeywords)
       ? interpretation.parameters.watchKeywords
@@ -399,7 +663,7 @@ export function interpretationToResolvedIntent(
       : null,
     stylePreferences: null,
     needsClarification:
-      interpretation.requiresClarification ||
+      Boolean(interpretation.requiresClarification) ||
       needsDestructiveClarification,
     clarificationQuestion:
       needsDestructiveClarification
@@ -409,4 +673,10 @@ export function interpretationToResolvedIntent(
     reason: interpretation.reasoningSummary || fallbackReason,
     source: "llm",
   });
+  if (!parsedIntent.success) {
+    return controlledInterpretationFallback(
+      "AI interpretation produced malformed intent parameters"
+    );
+  }
+  return parsedIntent.data;
 }

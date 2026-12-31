@@ -19,7 +19,7 @@ PIOS uses RSS/Atom/RDF ingestion plus deterministic stored-news search and expli
 
 - `acquireIntelligence()` distinguishes stored-news matches, live academic discovery, live web discovery, and SSRF-safe deep page investigation.
 - arXiv and Crossref providers implement public APIs and normalize title, URL, publisher, publication date, snippet, retrieval status, and evidence status.
-- Brave Web Search is optional through `BRAVE_SEARCH_API_KEY`; without configuration PIOS fails closed and reports that live general web search is unavailable.
+- Live general web search is currently disabled/unconfigured (Brave Search integration removed); PIOS fails closed for general web search and reports it unavailable while keeping stored news, static HTML ingestion, arXiv, Crossref, and SSRF-safe page retrieval active.
 - `TAVILY_API_KEY` is reserved in configuration but no Tavily provider is currently implemented.
 - Live results remain `discovered_snippet`; the application must not present a snippet as a fully retrieved article or independently verified claim.
 

@@ -15,7 +15,7 @@
 | Scheduler | In-process PostgreSQL `FOR UPDATE SKIP LOCKED` leases, retries, `Africa/Lagos` daily recurrence | `src/scheduler/`; no separate worker process or HTTP retry/cancel API yet. |
 | Documents | Opt-in (`DOCUMENTS_ENABLED=false` default) TXT/PDF/DOCX text extraction, search, deletion | `src/documents/`; extracted text unencrypted; originals discarded. |
 | Email | Optional Resend REST adapter for briefs, digests, alerts, and reminders | `src/email/`; disabled unless all three Resend vars set; live email untested. |
-| Live acquisition | arXiv/Crossref public APIs; optional Brave web search; stored search remains primary | `src/intelligence/acquisition/`; external snippets are never presented as full retrieved or verified articles. |
+| Live acquisition | arXiv/Crossref public APIs; stored search remains primary; live general web search disabled | `src/intelligence/acquisition/`; Brave Search removed; external snippets are never presented as full retrieved or verified articles. |
 
 ## Decisions required before MVP closeout / V1
 

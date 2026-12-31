@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { intentIdSchema, type IntentId } from "../interaction/intent-contract.js";
+import type { AiDataSensitivity, AiRequiredCapability, AiTask } from "../../ai/ai-provider.js";
+import type { ModelTier } from "../../ai/available-gemini-models.js";
 
 export const playbookStatusSchema = z.enum(["active", "planned", "draft", "disabled"]);
 export type PlaybookStatus = z.infer<typeof playbookStatusSchema>;
@@ -24,9 +26,29 @@ export const playbookFrontmatterSchema = z.object({
   status: playbookStatusSchema,
   description: z.string().min(5).max(500),
   intents: z.array(intentIdSchema).min(1),
+  requiredCapabilities: z.array(z.string().min(1).max(80)).optional(),
+  toolboxAssets: z.array(z.string().min(1).max(80)).optional(),
+  qualityChecks: z.array(z.string().min(1).max(80)).optional(),
+  requiresOwnerApprovalFor: z.array(z.string().min(1).max(80)).optional(),
 });
 
 export type PlaybookFrontmatter = z.infer<typeof playbookFrontmatterSchema>;
+
+export type PlaybookAiRequirements = {
+  task: AiTask;
+  requiredCapabilities?: AiRequiredCapability[];
+  minimumTier?: ModelTier;
+  sensitivity?: AiDataSensitivity;
+  outputContract?: "text" | "json" | "structured_schema";
+  canDefer?: boolean;
+  requiresClarificationOnFailure?: boolean;
+};
+
+export type RejectedPlaybookRecommendation = {
+  playbookId: string;
+  reason: string;
+  source: "recommended" | "preferred" | "candidate";
+};
 
 export type PlaybookRegistryEntry = {
   id: string;
@@ -40,6 +62,8 @@ export type PlaybookRegistryEntry = {
   toolboxAssetIds: string[];
   qualityCheckIds: string[];
   requiresOwnerApprovalFor: string[];
+  priority?: number;
+  aiRequirements?: PlaybookAiRequirements;
 };
 
 export type LoadedPlaybook = {

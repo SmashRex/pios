@@ -34,7 +34,10 @@ export const telegramMessages = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (t) => [unique("telegram_messages_chat_message_unique").on(t.chatId, t.messageId)]
+  (t) => [
+    unique("telegram_messages_chat_message_unique").on(t.chatId, t.messageId),
+    index("telegram_messages_chat_created_idx").on(t.chatId, t.createdAt, t.messageId),
+  ]
 );
 
 export const telegramMessageEntityLinks = pgTable(
@@ -71,6 +74,35 @@ export const geminiModelDailyUsage = pgTable(
   },
   (t) => [
     unique("gemini_model_daily_usage_model_day_unique").on(t.modelId, t.quotaDay),
+  ]
+);
+
+export const aiRequestUsage = pgTable(
+  "ai_request_usage",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    provider: text("provider").notNull(),
+    requestedModelId: text("requested_model_id").notNull(),
+    actualModelId: text("actual_model_id"),
+    keySlot: text("key_slot"),
+    quotaPool: text("quota_pool"),
+    task: text("task").notNull(),
+    costTier: text("cost_tier").notNull(),
+    status: text("status").notNull(),
+    latencyMs: integer("latency_ms").notNull().default(0),
+    inputTokens: integer("input_tokens"),
+    outputTokens: integer("output_tokens"),
+    estimatedCostUsd: text("estimated_cost_usd"),
+    fallbackCount: integer("fallback_count").notNull().default(0),
+    errorSummary: text("error_summary"),
+    quotaDay: text("quota_day").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    index("ai_request_usage_quota_day_idx").on(t.quotaDay, t.provider, t.status),
+    index("ai_request_usage_created_at_idx").on(t.createdAt),
   ]
 );
 
@@ -307,7 +339,9 @@ export type MessageContextType =
   | "topic_watch_results"
   | "story_explanation"
   | "link_response"
-  | "watch_list";
+  | "watch_list"
+  | "document_results"
+  | "reminder_list";
 
 export type MessageContextItem = {
   position: number;
@@ -493,3 +527,41 @@ export const retentionPolicies = pgTable("retention_policies", {
   lastAffectedCount: integer("last_affected_count").notNull().default(0),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export type PendingClarificationKind =
+  | "create_reminder"
+  | "update_reminder"
+  | "complete_reminder"
+  | "cancel_reminder"
+  | "document_disambiguation"
+  | "search_documents"
+  | "delete_document"
+  | "story_disambiguation"
+  | "topic_watch_create"
+  | "topic_watch_remove"
+  | "clarify_intent";
+
+export type PendingClarificationStatus = "active" | "resolved" | "cancelled" | "superseded" | "expired";
+
+export const pendingClarifications = pgTable(
+  "pending_clarifications",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: bigint("chat_id", { mode: "number" }).notNull(),
+    kind: text("kind").$type<PendingClarificationKind>().notNull(),
+    status: text("status").$type<PendingClarificationStatus>().notNull().default("active"),
+    originalIntent: text("original_intent").notNull(),
+    originalMessage: text("original_message").notNull(),
+    promptText: text("prompt_text").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
+    repliedToMessageId: bigint("replied_to_message_id", { mode: "number" }),
+    ttlSeconds: integer("ttl_seconds").notNull().default(600),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("pending_clarifications_chat_status_expires_idx").on(t.chatId, t.status, t.expiresAt),
+  ]
+);

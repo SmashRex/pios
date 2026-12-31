@@ -1,5 +1,4 @@
 import { XMLParser } from "fast-xml-parser";
-import { config } from "../../config.js";
 import { htmlToPlainText } from "../../news/feed-item-cleanup.js";
 import { safeFetchText, validateHttpUrl, type SafeFetchDependencies } from "../../news/safe-http-fetch.js";
 
@@ -11,7 +10,7 @@ export type LiveSearchResult = {
   retrievedAt: string;
   snippet: string;
   sourceType: "official_preprint_archive" | "scholarly_metadata_index" | "web_search";
-  retrievalMethod: "live_api_arxiv" | "live_api_crossref" | "live_api_tavily" | "live_api_brave";
+  retrievalMethod: "live_api_arxiv" | "live_api_crossref" | "live_api_tavily";
   retrievalStatus: "discovered";
   evidenceStatus: "discovered_snippet";
   relevance: number;
@@ -237,80 +236,6 @@ export function parseCrossrefJson(rawJson: string, retrievedAt: string, limit = 
   return out;
 }
 
-export class BraveLiveSearchProvider implements LiveSearchProvider {
-  readonly id = "brave";
-  readonly label = "Brave Web Search API";
-
-  constructor(
-    private readonly apiKey = config.BRAVE_SEARCH_API_KEY,
-    private readonly fetchFn: typeof fetch = fetch
-  ) {}
-
-  isConfigured(): boolean {
-    return Boolean(this.apiKey);
-  }
-
-  async search(query: string, options: { limit?: number; now?: Date } = {}): Promise<LiveSearchResponse> {
-    if (!this.apiKey) {
-      return {
-        providerId: this.id,
-        available: false,
-        results: [],
-        error: "BRAVE_SEARCH_API_KEY is not configured.",
-      };
-    }
-    const limit = Math.max(1, Math.min(10, options.limit ?? 5));
-    const nowIso = (options.now ?? new Date()).toISOString();
-    const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query.trim())}&count=${limit}`;
-    try {
-      const response = await this.fetchFn(url, {
-        headers: {
-          "X-Subscription-Token": this.apiKey,
-          Accept: "application/json",
-        },
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!response.ok) {
-        return { providerId: this.id, available: true, results: [], error: `Brave Search returned HTTP ${response.status}` };
-      }
-      const data = (await response.json()) as {
-        web?: { results?: Array<{ title?: string; url?: string; description?: string; age?: string; profile?: { name?: string } }> };
-      };
-      const results: LiveSearchResult[] = [];
-      for (const [idx, row] of (data.web?.results ?? []).entries()) {
-        const title = cleanText(row.title ?? "", 240);
-        if (!title || !row.url) continue;
-        try {
-          const valid = validateHttpUrl(row.url).href;
-          results.push({
-            title,
-            url: valid,
-            publisher: row.profile?.name ?? new URL(valid).hostname,
-            publishedAt: row.age ?? null,
-            retrievedAt: nowIso,
-            snippet: cleanText(row.description ?? "", 400) ?? title,
-            sourceType: "web_search",
-            retrievalMethod: "live_api_brave",
-            retrievalStatus: "discovered",
-            evidenceStatus: "discovered_snippet",
-            relevance: Math.max(0.1, 1 - idx * 0.1),
-          });
-        } catch {
-          // Skip invalid URLs
-        }
-      }
-      return { providerId: this.id, available: true, results: results.slice(0, limit), error: null };
-    } catch (err) {
-      return {
-        providerId: this.id,
-        available: true,
-        results: [],
-        error: err instanceof Error ? err.message : "Brave Search request failed",
-      };
-    }
-  }
-}
-
 export class UnconfiguredWebSearchProvider implements LiveSearchProvider {
   readonly id = "web_unconfigured";
   readonly label = "General Web Search (Unconfigured)";
@@ -324,12 +249,11 @@ export class UnconfiguredWebSearchProvider implements LiveSearchProvider {
       providerId: this.id,
       available: false,
       results: [],
-      error: "Live general web search is not configured (no BRAVE_SEARCH_API_KEY or TAVILY_API_KEY).",
+      error: "Live general web search is not configured (no general web search provider is enabled).",
     };
   }
 }
 
 export function selectWebSearchProvider(): LiveSearchProvider {
-  if (config.BRAVE_SEARCH_API_KEY) return new BraveLiveSearchProvider(config.BRAVE_SEARCH_API_KEY);
   return new UnconfiguredWebSearchProvider();
 }

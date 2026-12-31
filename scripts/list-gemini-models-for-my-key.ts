@@ -6,10 +6,14 @@ try {
   // no .env file
 }
 
-const key = process.env.GEMINI_API_KEY1;
+const key =
+  process.env.GEMINI_API_KEY1 ||
+  process.env.GEMINI_API_KEY_2 ||
+  process.env.GEMINI_API_KEY_1 ||
+  process.env.GEMINI_API_KEY_3;
 
 if (!key) {
-  console.error("FAILED: GEMINI_API_KEY1 is missing from .env");
+  console.error("FAILED: none of GEMINI_API_KEY1 / GEMINI_API_KEY_2 / GEMINI_API_KEY_1 / GEMINI_API_KEY_3 are set");
   process.exit(1);
 }
 
@@ -37,7 +41,7 @@ try {
     .filter(
       (m) =>
         m.supportedGenerationMethods?.includes("generateContent") &&
-        /flash/i.test(m.name)
+        /flash|hydrogen|helium/i.test(m.name)
     )
     .map((m) => ({
       id: m.name.replace("models/", ""),

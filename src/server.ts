@@ -7,9 +7,13 @@ import {
   isDatabaseConfigured,
   isEmailConfigured,
   isGeminiConfigured,
+  isOpenRouterConfigured,
+  isPlaygroundEnabled,
   isTelegramConfigured,
 } from "./config.js";
+import { getSharedQuotaPoolSummary } from "./ai/gemini-keys.js";
 import { db } from "./db/client.js";
+import { registerPlaygroundRoutes } from "./playground/playground-routes.js";
 
 export function buildServer(bot: Bot) {
   const app = Fastify({
@@ -29,6 +33,9 @@ export function buildServer(bot: Bot) {
         database: isDatabaseConfigured ? "configured" : "mocked",
         telegram: isTelegramConfigured ? "configured" : "not_configured",
         gemini: isGeminiConfigured ? "configured" : "not_configured",
+        geminiKeySlotsConfigured: getSharedQuotaPoolSummary().configuredCount,
+        openrouter: isOpenRouterConfigured ? "configured" : "not_configured",
+        playground: isPlaygroundEnabled ? "enabled" : "disabled",
         email: isEmailConfigured ? "configured" : "not_configured",
       },
     };
@@ -72,6 +79,8 @@ export function buildServer(bot: Bot) {
       })
     );
   }
+
+  registerPlaygroundRoutes(app);
 
   return app;
 }

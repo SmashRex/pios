@@ -30,7 +30,21 @@ export async function askAiForValidJson<T>(params: {
     }
 
     const value = params.parse(answer.text);
-    if (value !== null) return { value, modelId: answer.modelId, tier };
+    if (value !== null) {
+      return {
+        value,
+        modelId: answer.modelId,
+        provider: answer.provider,
+        keySlot: answer.keySlot,
+        costTier: answer.costTier,
+        latencyMs: answer.latencyMs,
+        inputTokens: answer.inputTokens,
+        outputTokens: answer.outputTokens,
+        estimatedCostUsd: answer.estimatedCostUsd,
+        attempts: answer.attempts,
+        tier,
+      };
+    }
     console.warn(`[ai] ${answer.modelId} returned an invalid answer for this task, trying the next tier`);
   }
   throw new Error("No model returned a valid answer");

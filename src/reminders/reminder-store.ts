@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { config, isDatabaseConfigured } from "../config.js";
 import { db } from "../db/client.js";
 import {
@@ -9,7 +9,7 @@ import {
   type ReminderStatus,
   type ReminderUrgency,
 } from "../db/schema.js";
-import { advanceRecurrenceInstant } from "./reminder-parser.js";
+import { advanceRecurrenceToFuture, isValidTimeZone } from "./reminder-parser.js";
 
 export type ReminderRecord = {
   id: string;
@@ -32,6 +32,20 @@ export type ReminderRecord = {
   updatedAt: Date;
 };
 
+export const MAX_REMINDER_DELIVERY_ATTEMPTS = 5;
+export const DEFAULT_REMINDER_CLAIM_LEASE_MS = 5 * 60 * 1000;
+export const REMINDER_RETRY_DELAYS_MS = [60_000, 120_000, 300_000, 600_000] as const;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const ACTIVE_OR_PAUSED_STATUSES: ReminderStatus[] = ["pending", "paused"];
+const COMPLETABLE_STATUSES: ReminderStatus[] = ["pending", "paused", "sent", "failed"];
+const MUTABLE_STATUSES: ReminderStatus[] = ["pending", "paused", "sent", "failed"];
+
+export function computeReminderRetryDelayMs(attempts: number): number {
+  const index = Math.min(Math.max(0, attempts - 1), REMINDER_RETRY_DELAYS_MS.length - 1);
+  return REMINDER_RETRY_DELAYS_MS[index]!;
+}
+
 const inMemoryReminders = new Map<string, ReminderRecord>();
 
 export function clearInMemoryRemindersForTest(): void {
@@ -50,7 +64,14 @@ export async function createReminder(input: {
 }): Promise<ReminderRecord> {
   const title = input.title.trim().slice(0, 240);
   if (title.length < 2) throw new Error("Reminder title must be at least 2 characters");
-  const timeZone = input.timeZone ?? (config.OWNER_TIME_ZONE || "Africa/Lagos");
+  if (!(input.dueAt instanceof Date) || Number.isNaN(input.dueAt.getTime())) {
+    throw new Error("Reminder dueAt must be a valid date");
+  }
+  const candidateTz = input.timeZone ?? (config.OWNER_TIME_ZONE || "Africa/Lagos");
+  if (!isValidTimeZone(candidateTz)) {
+    throw new Error(`Invalid reminder timezone: ${candidateTz}`);
+  }
+  const timeZone = candidateTz;
   const recurrence = input.recurrence ?? "none";
   const urgency = input.urgency ?? "normal";
   const notifyVia = input.notifyVia ?? "telegram";
@@ -78,7 +99,7 @@ export async function createReminder(input: {
       updatedAt: now,
     };
     inMemoryReminders.set(record.id, record);
-    return record;
+    return { ...record };
   }
 
   const inserted = await db
@@ -109,7 +130,8 @@ export async function listReminders(
     return [...inMemoryReminders.values()]
       .filter((r) => r.chatId === chatId && statuses.includes(r.status))
       .sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime())
-      .slice(0, limit);
+      .slice(0, limit)
+      .map((r) => ({ ...r }));
   }
   return db
     .select()
@@ -120,9 +142,10 @@ export async function listReminders(
 }
 
 export async function getReminderById(chatId: number, id: string): Promise<ReminderRecord | null> {
+  if (!UUID_RE.test(id)) return null;
   if (!isDatabaseConfigured) {
     const found = inMemoryReminders.get(id);
-    return found && found.chatId === chatId ? found : null;
+    return found && found.chatId === chatId ? { ...found } : null;
   }
   const rows = await db
     .select()
@@ -134,11 +157,20 @@ export async function getReminderById(chatId: number, id: string): Promise<Remin
 
 export async function findReminderByReference(
   chatId: number,
-  options: { id?: string | null; query?: string | null; position?: number | null }
-): Promise<{ status: "resolved"; reminder: ReminderRecord } | { status: "not_found" } | { status: "ambiguous"; matches: ReminderRecord[] }> {
+  options: { id?: string | null; query?: string | null; position?: number | null; allowInactive?: boolean }
+): Promise<
+  | { status: "resolved"; reminder: ReminderRecord }
+  | { status: "stale"; reminder: ReminderRecord }
+  | { status: "not_found" }
+  | { status: "ambiguous"; matches: ReminderRecord[] }
+> {
   if (options.id) {
     const exact = await getReminderById(chatId, options.id);
-    return exact ? { status: "resolved", reminder: exact } : { status: "not_found" };
+    if (!exact) return { status: "not_found" };
+    if (!options.allowInactive && exact.status !== "pending" && exact.status !== "paused") {
+      return { status: "stale", reminder: exact };
+    }
+    return { status: "resolved", reminder: exact };
   }
 
   const active = await listReminders(chatId, { statuses: ["pending", "paused"], limit: 50 });
@@ -172,43 +204,141 @@ export async function updateReminderSchedule(
     status?: ReminderStatus;
   }
 ): Promise<ReminderRecord | null> {
+  if (!UUID_RE.test(id)) return null;
+  if (patch.dueAt !== undefined && (!(patch.dueAt instanceof Date) || Number.isNaN(patch.dueAt.getTime()))) {
+    throw new Error("Updated reminder dueAt must be a valid date");
+  }
+  if (patch.timeZone !== undefined && !isValidTimeZone(patch.timeZone)) {
+    throw new Error(`Invalid reminder timezone: ${patch.timeZone}`);
+  }
+  let sanitizedTitle: string | undefined;
+  if (patch.title !== undefined) {
+    sanitizedTitle = patch.title.trim().slice(0, 240);
+    if (sanitizedTitle.length < 2) {
+      throw new Error("Reminder title must be at least 2 characters");
+    }
+  }
+  // Never allow transitioning to terminal statuses via updateReminderSchedule;
+  // callers must use completeReminder / cancelReminder.
+  if (patch.status === "completed" || patch.status === "cancelled" || patch.status === "sent" || patch.status === "failed") {
+    return null;
+  }
+
   const now = new Date();
   if (!isDatabaseConfigured) {
     const current = inMemoryReminders.get(id);
     if (!current || current.chatId !== chatId) return null;
+    if (current.status === "completed" || current.status === "cancelled") return null;
+    if (patch.status === "paused" && !ACTIVE_OR_PAUSED_STATUSES.includes(current.status)) {
+      return null;
+    }
+    if (
+      patch.status === "pending" &&
+      !patch.dueAt &&
+      current.status !== "paused" &&
+      current.status !== "pending"
+    ) {
+      return null;
+    }
+
+    const nextDue = patch.dueAt ?? current.dueAt;
+    const nextStatus: ReminderStatus =
+      patch.status === "paused"
+        ? "paused"
+        : patch.dueAt
+          ? "pending"
+          : patch.status ?? current.status;
+    const nextNotifyAt =
+      nextStatus === "paused"
+        ? null
+        : patch.dueAt
+          ? patch.dueAt
+          : patch.status === "pending" && current.status === "paused"
+            ? current.dueAt
+            : current.nextNotifyAt;
     const updated: ReminderRecord = {
       ...current,
-      ...patch,
-      nextNotifyAt: patch.dueAt ?? current.nextNotifyAt,
-      status: patch.dueAt && current.status === "sent" ? "pending" : (patch.status ?? current.status),
+      ...(sanitizedTitle !== undefined ? { title: sanitizedTitle } : {}),
+      ...(patch.dueAt !== undefined ? { dueAt: patch.dueAt } : {}),
+      ...(patch.timeZone !== undefined ? { timeZone: patch.timeZone } : {}),
+      ...(patch.recurrence !== undefined ? { recurrence: patch.recurrence } : {}),
+      ...(patch.urgency !== undefined ? { urgency: patch.urgency } : {}),
+      ...(patch.notifyVia !== undefined ? { notifyVia: patch.notifyVia } : {}),
+      dueAt: nextDue,
+      nextNotifyAt,
+      status: nextStatus,
+      deliveryAttempts: patch.dueAt ? 0 : current.deliveryAttempts,
+      lastError: patch.dueAt ? null : current.lastError,
       updatedAt: now,
     };
     inMemoryReminders.set(id, updated);
-    return updated;
+    return { ...updated };
   }
 
-  const updateFields: Record<string, unknown> = {
-    ...patch,
-    updatedAt: now,
-  };
-  if (patch.dueAt) {
-    updateFields.nextNotifyAt = patch.dueAt;
-    if (!patch.status) updateFields.status = "pending";
+  const existing = await getReminderById(chatId, id);
+  if (!existing || existing.status === "completed" || existing.status === "cancelled") {
+    return null;
   }
+  if (patch.status === "paused" && !ACTIVE_OR_PAUSED_STATUSES.includes(existing.status)) {
+    return null;
+  }
+  if (
+    patch.status === "pending" &&
+    !patch.dueAt &&
+    existing.status !== "paused" &&
+    existing.status !== "pending"
+  ) {
+    return null;
+  }
+
+  const nextStatus: ReminderStatus =
+    patch.status === "paused"
+      ? "paused"
+      : patch.dueAt
+        ? "pending"
+        : patch.status ?? existing.status;
+
+  const updateFields: Record<string, unknown> = {
+    updatedAt: now,
+    status: nextStatus,
+  };
+  if (sanitizedTitle !== undefined) updateFields.title = sanitizedTitle;
+  if (patch.dueAt !== undefined) {
+    updateFields.dueAt = patch.dueAt;
+    updateFields.nextNotifyAt = nextStatus === "paused" ? null : patch.dueAt;
+    updateFields.deliveryAttempts = 0;
+    updateFields.lastError = null;
+  } else if (nextStatus === "paused") {
+    updateFields.nextNotifyAt = null;
+  } else if (nextStatus === "pending" && existing.status === "paused") {
+    updateFields.nextNotifyAt = existing.dueAt;
+  }
+  if (patch.timeZone !== undefined) updateFields.timeZone = patch.timeZone;
+  if (patch.recurrence !== undefined) updateFields.recurrence = patch.recurrence;
+  if (patch.urgency !== undefined) updateFields.urgency = patch.urgency;
+  if (patch.notifyVia !== undefined) updateFields.notifyVia = patch.notifyVia;
 
   const rows = await db
     .update(reminders)
     .set(updateFields)
-    .where(and(eq(reminders.chatId, chatId), eq(reminders.id, id)))
+    .where(
+      and(
+        eq(reminders.chatId, chatId),
+        eq(reminders.id, id),
+        inArray(reminders.status, MUTABLE_STATUSES)
+      )
+    )
     .returning();
   return rows[0] ?? null;
 }
 
 export async function completeReminder(chatId: number, id: string): Promise<ReminderRecord | null> {
+  if (!UUID_RE.test(id)) return null;
   const now = new Date();
   if (!isDatabaseConfigured) {
     const current = inMemoryReminders.get(id);
     if (!current || current.chatId !== chatId) return null;
+    if (!COMPLETABLE_STATUSES.includes(current.status)) return null;
     const updated: ReminderRecord = {
       ...current,
       status: "completed",
@@ -217,12 +347,18 @@ export async function completeReminder(chatId: number, id: string): Promise<Remi
       updatedAt: now,
     };
     inMemoryReminders.set(id, updated);
-    return updated;
+    return { ...updated };
   }
   const rows = await db
     .update(reminders)
     .set({ status: "completed", nextNotifyAt: null, completedAt: now, updatedAt: now })
-    .where(and(eq(reminders.chatId, chatId), eq(reminders.id, id)))
+    .where(
+      and(
+        eq(reminders.chatId, chatId),
+        eq(reminders.id, id),
+        inArray(reminders.status, COMPLETABLE_STATUSES)
+      )
+    )
     .returning();
   return rows[0] ?? null;
 }
@@ -232,12 +368,19 @@ export async function cancelReminder(
   id: string,
   expected?: { title?: string; status?: ReminderStatus; dueAt?: Date }
 ): Promise<ReminderRecord | null> {
+  if (!UUID_RE.test(id)) return null;
+  if (expected?.title !== undefined && !expected.title.trim()) return null;
+  if (expected?.status !== undefined && !expected.status.trim()) return null;
+  if (expected?.status === "completed" || expected?.status === "cancelled") return null;
+
   const now = new Date();
   if (!isDatabaseConfigured) {
     const current = inMemoryReminders.get(id);
     if (!current || current.chatId !== chatId) return null;
-    if (expected?.title && current.title !== expected.title) return null;
-    if (expected?.status && current.status !== expected.status) return null;
+    if (current.status === "completed" || current.status === "cancelled") return null;
+    if (!expected?.status && !ACTIVE_OR_PAUSED_STATUSES.includes(current.status)) return null;
+    if (expected?.title !== undefined && current.title !== expected.title) return null;
+    if (expected?.status !== undefined && current.status !== expected.status) return null;
     if (expected?.dueAt && current.dueAt.getTime() !== expected.dueAt.getTime()) return null;
     const updated: ReminderRecord = {
       ...current,
@@ -247,11 +390,15 @@ export async function cancelReminder(
       updatedAt: now,
     };
     inMemoryReminders.set(id, updated);
-    return updated;
+    return { ...updated };
   }
-  const conditions = [eq(reminders.chatId, chatId), eq(reminders.id, id)];
-  if (expected?.title) conditions.push(eq(reminders.title, expected.title));
-  if (expected?.status) conditions.push(eq(reminders.status, expected.status));
+
+  const conditions = [
+    eq(reminders.chatId, chatId),
+    eq(reminders.id, id),
+    inArray(reminders.status, expected?.status ? [expected.status] : ACTIVE_OR_PAUSED_STATUSES),
+  ];
+  if (expected?.title !== undefined) conditions.push(eq(reminders.title, expected.title));
   if (expected?.dueAt) conditions.push(eq(reminders.dueAt, expected.dueAt));
   const rows = await db
     .update(reminders)
@@ -262,6 +409,7 @@ export async function cancelReminder(
 }
 
 export async function deleteReminder(chatId: number, id: string): Promise<boolean> {
+  if (!UUID_RE.test(id)) return false;
   if (!isDatabaseConfigured) {
     const current = inMemoryReminders.get(id);
     if (!current || current.chatId !== chatId) return false;
@@ -274,26 +422,39 @@ export async function deleteReminder(chatId: number, id: string): Promise<boolea
   return deleted.length > 0;
 }
 
-export async function claimDueReminders(limit = 20, now: Date = new Date()): Promise<ReminderRecord[]> {
+export async function claimDueReminders(
+  limit = 20,
+  now: Date = new Date(),
+  options: { leaseMs?: number } = {}
+): Promise<ReminderRecord[]> {
+  const leaseMs =
+    typeof options.leaseMs === "number" && Number.isFinite(options.leaseMs) && options.leaseMs > 0
+      ? options.leaseMs
+      : DEFAULT_REMINDER_CLAIM_LEASE_MS;
+  const leaseUntil = new Date(now.getTime() + leaseMs);
+
   if (!isDatabaseConfigured) {
     const due = [...inMemoryReminders.values()]
       .filter((r) =>
         r.status === "pending"
-        && r.deliveryAttempts < 5
+        && r.deliveryAttempts < MAX_REMINDER_DELIVERY_ATTEMPTS
         && r.nextNotifyAt
         && r.nextNotifyAt.getTime() <= now.getTime()
       )
       .sort((a, b) => a.nextNotifyAt!.getTime() - b.nextNotifyAt!.getTime())
       .slice(0, limit);
+    const claimed: ReminderRecord[] = [];
     for (const r of due) {
-      inMemoryReminders.set(r.id, {
+      const updated: ReminderRecord = {
         ...r,
         deliveryAttempts: r.deliveryAttempts + 1,
-        nextNotifyAt: null,
+        nextNotifyAt: leaseUntil,
         updatedAt: now,
-      });
+      };
+      inMemoryReminders.set(r.id, updated);
+      claimed.push({ ...updated });
     }
-    return due;
+    return claimed;
   }
 
   return db.transaction(async (tx) => {
@@ -303,7 +464,7 @@ export async function claimDueReminders(limit = 20, now: Date = new Date()): Pro
       WHERE status = 'pending'
         AND next_notify_at IS NOT NULL
         AND next_notify_at <= ${now}
-        AND delivery_attempts < 5
+        AND delivery_attempts < ${MAX_REMINDER_DELIVERY_ATTEMPTS}
       ORDER BY next_notify_at ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
@@ -314,7 +475,7 @@ export async function claimDueReminders(limit = 20, now: Date = new Date()): Pro
       .update(reminders)
       .set({
         deliveryAttempts: sql`${reminders.deliveryAttempts} + 1`,
-        nextNotifyAt: null,
+        nextNotifyAt: leaseUntil,
         updatedAt: now,
       })
       .where(inArray(reminders.id, ids))
@@ -325,43 +486,47 @@ export async function claimDueReminders(limit = 20, now: Date = new Date()): Pro
 
 export async function finalizeReminderDelivery(
   reminder: ReminderRecord,
-  outcome: { ok: boolean; error?: string | null; now?: Date }
+  outcome: { ok: boolean; error?: string | null; now?: Date; retryDelayMs?: number }
 ): Promise<void> {
   const now = outcome.now ?? new Date();
   const nextOccurrence =
     reminder.recurrence !== "none"
-      ? advanceRecurrenceInstant(reminder.dueAt, reminder.recurrence, reminder.timeZone)
+      ? advanceRecurrenceToFuture(reminder.dueAt, reminder.recurrence, reminder.timeZone, now)
       : null;
 
-  const retryLimitReached = reminder.deliveryAttempts >= 5;
+  const retryLimitReached = reminder.deliveryAttempts >= MAX_REMINDER_DELIVERY_ATTEMPTS;
+  const shouldAdvanceRecurring =
+    reminder.recurrence !== "none" && Boolean(nextOccurrence) && (outcome.ok || retryLimitReached);
+
   const nextStatus: ReminderStatus = outcome.ok
-    ? (reminder.recurrence !== "none" && nextOccurrence ? "pending" : "sent")
+    ? (shouldAdvanceRecurring ? "pending" : "sent")
     : retryLimitReached
-      ? (reminder.recurrence !== "none" && nextOccurrence ? "pending" : "failed")
+      ? (shouldAdvanceRecurring ? "pending" : "failed")
       : "pending";
-  const nextDue =
-    reminder.recurrence !== "none" && nextOccurrence && (!outcome.ok && retryLimitReached)
-      ? nextOccurrence
-      : nextOccurrence && outcome.ok
-        ? nextOccurrence
-        : reminder.dueAt;
-  const nextNotifyAt =
-    outcome.ok
-      ? nextOccurrence
-      : retryLimitReached
-        ? nextOccurrence
-        : reminder.dueAt;
+  const nextDue = shouldAdvanceRecurring && nextOccurrence ? nextOccurrence : reminder.dueAt;
+  const retryDelayMs =
+    typeof outcome.retryDelayMs === "number" && Number.isFinite(outcome.retryDelayMs) && outcome.retryDelayMs >= 0
+      ? outcome.retryDelayMs
+      : computeReminderRetryDelayMs(reminder.deliveryAttempts);
+  const nextNotifyAt = outcome.ok
+    ? (shouldAdvanceRecurring ? nextOccurrence : null)
+    : retryLimitReached
+      ? (shouldAdvanceRecurring ? nextOccurrence : null)
+      : new Date(now.getTime() + retryDelayMs);
+  const nextAttempts = shouldAdvanceRecurring ? 0 : reminder.deliveryAttempts;
+  const nextError = outcome.ok ? null : (outcome.error?.slice(0, 300) ?? null);
 
   if (!isDatabaseConfigured) {
     const current = inMemoryReminders.get(reminder.id);
-    if (!current) return;
+    if (!current || current.status !== "pending") return;
     inMemoryReminders.set(reminder.id, {
       ...current,
       status: nextStatus,
       dueAt: nextDue,
       nextNotifyAt,
+      deliveryAttempts: nextAttempts,
       lastNotifiedAt: outcome.ok ? now : current.lastNotifiedAt,
-      lastError: outcome.error?.slice(0, 300) ?? null,
+      lastError: nextError,
       updatedAt: now,
     });
     return;
@@ -373,11 +538,12 @@ export async function finalizeReminderDelivery(
       status: nextStatus,
       dueAt: nextDue,
       nextNotifyAt,
+      deliveryAttempts: nextAttempts,
       lastNotifiedAt: outcome.ok ? now : reminder.lastNotifiedAt,
-      lastError: outcome.error?.slice(0, 300) ?? null,
+      lastError: nextError,
       updatedAt: now,
     })
-    .where(eq(reminders.id, reminder.id));
+    .where(and(eq(reminders.id, reminder.id), eq(reminders.status, "pending")));
 }
 
 export async function listRecentReminders(chatId: number, limit = 10): Promise<ReminderRecord[]> {
@@ -385,7 +551,8 @@ export async function listRecentReminders(chatId: number, limit = 10): Promise<R
     return [...inMemoryReminders.values()]
       .filter((r) => r.chatId === chatId)
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-      .slice(0, limit);
+      .slice(0, limit)
+      .map((r) => ({ ...r }));
   }
   return db
     .select()

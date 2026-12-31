@@ -3,10 +3,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-process.env.NODE_ENV = "test";
-process.env.PIOS_DISABLE_DB_PERSISTENCE = "true";
-process.env.DATABASE_URL = "";
-process.env.GEMINI_API_KEY1 = "";
+import { installNoExternalFetchTrap, isolateOfflineTestEnv } from "./offline-test-env.js";
+
+isolateOfflineTestEnv();
+const fetchTrap = installNoExternalFetchTrap("test-playbooks-toolbox-quality-gates");
 
 const [
   { createImprovementProposal },
@@ -210,4 +210,6 @@ await test("improvement proposal requires owner approval and differs in version"
   );
 });
 
-console.log(`\n${passed} playbook, toolbox & quality-gate tests passed`);
+assert.equal(fetchTrap.getAttemptCount(), 0, "Expected 0 outbound fetch attempts");
+fetchTrap.restore();
+console.log(`\n${passed} playbook, toolbox & quality-gate tests passed (0 outbound HTTP requests)`);

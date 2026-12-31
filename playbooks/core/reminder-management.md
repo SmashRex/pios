@@ -19,7 +19,8 @@ toolboxAssets:
 qualityChecks:
   - reminder_persistence_verified
   - reminder_schedule_verified
-requiresOwnerApprovalFor: []
+requiresOwnerApprovalFor:
+  - cancel_reminder
 ---
 
 # Purpose

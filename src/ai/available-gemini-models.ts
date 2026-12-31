@@ -9,13 +9,23 @@ export type GeminiModel = {
   requestsPerDay: number;
 };
 
-// Limits below were read from the owner's AI Studio account on 2026-10-12.
-// Google can change them, so recheck now and then.
+// LEGACY COMPATIBILITY MODULE:
+// Authoritative multi-provider catalogue and fallback routing live in src/ai/model-registry.ts
+// (MODEL_REGISTRY + getOrchestratedCandidates). This Gemini-only list is retained for legacy
+// unit tests and task-routing checks; gemini-3.5-flash is catalogue-only until pricing and
+// quota consistency are verified.
+//
+// Limits below were read from the owner's AI Studio account on 2026-10-12 and
+// augmented with live /v1beta/models entries verified on 2026-12-28.
+// Google can change limits, so recheck now and then.
 export const GEMINI_MODELS: GeminiModel[] = [
   { id: "gemini-3.5-flash-lite", tier: "routine", requestsPerMinute: 15, requestsPerDay: 500 },
   { id: "gemini-3.1-flash-lite", tier: "routine", requestsPerMinute: 15, requestsPerDay: 500 },
+  { id: "gemini-3.5-flash", tier: "routine", requestsPerMinute: 10, requestsPerDay: 250 },
+  { id: "gemini-helium", tier: "routine", requestsPerMinute: 10, requestsPerDay: 250 },
   { id: "gemini-3.8-flash", tier: "heavy", requestsPerMinute: 5, requestsPerDay: 20 },
   { id: "gemini-3.6-flash", tier: "heavy", requestsPerMinute: 5, requestsPerDay: 20 },
+  { id: "gemini-4-hydrogen", tier: "heavy", requestsPerMinute: 5, requestsPerDay: 50 },
 ];
 
 const MODEL_ORDER: Record<ModelTier, string[]> = {

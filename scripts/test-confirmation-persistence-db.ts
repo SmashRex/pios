@@ -1,17 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 
-process.loadEnvFile();
-
-process.env.PIOS_ALLOW_DB_TESTS = "true";
-process.env.PIOS_TEST_DATABASE_URL = process.env.DATABASE_URL ?? "";
-process.env.PIOS_CONFIRM_TEST_DB_NAME = "neondb";
-process.env.PIOS_ALLOW_SAME_URL_TEST_DB = "true";
-process.env.PIOS_DISABLE_DB_PERSISTENCE = "";
-process.env.GEMINI_API_KEY1 = "";
-
+// Guardrails must come strictly from externally supplied environment variables
+// pointing at an isolated, disposable test database.
 const { prepareIsolatedDbEnv, assertDisposableTestDatabase } =
   await import("./test-db-guard.js");
 const testDbUrl = prepareIsolatedDbEnv();
@@ -126,28 +120,34 @@ try {
     const tokenHash = createHash("sha256").update(confirmation.token).digest("hex");
     const now = new Date();
 
-    const clientA = new pg.Client({
-      connectionString: process.env.DATABASE_URL,
-      ssl: { rejectUnauthorized: false },
-    });
-    const clientB = new pg.Client({
-      connectionString: process.env.DATABASE_URL,
-      ssl: { rejectUnauthorized: false },
-    });
+    const clientA = new pg.Client({ connectionString: testDbUrl });
+    const clientB = new pg.Client({ connectionString: testDbUrl });
     await Promise.all([clientA.connect(), clientB.connect()]);
 
-    const claimSql =
-      "UPDATE destructive_confirmations SET consumed_at=$1 WHERE chat_id=$2 AND token_hash=$3 AND consumed_at IS NULL AND expires_at>$4 RETURNING id";
-    const [resultA, resultB] = await Promise.all([
-      clientA.query(claimSql, [now, chatId, tokenHash, now]),
-      clientB.query(claimSql, [now, chatId, tokenHash, now]),
-    ]);
-    await Promise.all([clientA.end(), clientB.end()]);
+    const dbA = drizzle(clientA);
+    const dbB = drizzle(clientB);
+    const claim = (clientDb: typeof dbA) =>
+      clientDb
+        .update(destructiveConfirmations)
+        .set({ consumedAt: now })
+        .where(
+          and(
+            eq(destructiveConfirmations.chatId, chatId),
+            eq(destructiveConfirmations.tokenHash, tokenHash),
+            isNull(destructiveConfirmations.consumedAt),
+            gt(destructiveConfirmations.expiresAt, now),
+            eq(destructiveConfirmations.action, "delete_document"),
+            eq(destructiveConfirmations.targetId, `Concurrent-${suffix}`)
+          )
+        )
+        .returning({ id: destructiveConfirmations.id });
 
-    const successes =
-      (resultA.rowCount ?? 0) +
-      (resultB.rowCount ?? 0);
-    assert.equal(successes, 1);
+    try {
+      const [rowsA, rowsB] = await Promise.all([claim(dbA), claim(dbB)]);
+      assert.equal(rowsA.length + rowsB.length, 1);
+    } finally {
+      await Promise.all([clientA.end(), clientB.end()]);
+    }
   });
 
   await test("wrong owner, action, and target reject confirmation", async () => {
@@ -209,6 +209,90 @@ try {
     assert.equal(expired.status, "expired");
   });
 
+  await test("consumed token always reports missing before expired, wrong_action, or wrong_target", async () => {
+    const issuedAt = new Date(Date.now() - 10_000);
+    const confirmation = await createDestructiveConfirmation({
+      chatId,
+      action: "delete_document",
+      targetId: `ConsumedOrder-${suffix}`,
+      targetLabel: "Synthetic consumed-order document",
+      ttlMs: 20_000,
+      now: issuedAt,
+    });
+
+    const first = await consumeDestructiveConfirmation({
+      chatId,
+      token: confirmation.token,
+      action: "delete_document",
+      targetId: `ConsumedOrder-${suffix}`,
+      now: new Date(issuedAt.getTime() + 1_000),
+    });
+    assert.equal(first.status, "confirmed");
+
+    const afterExpiry = await consumeDestructiveConfirmation({
+      chatId,
+      token: confirmation.token,
+      action: "delete_document",
+      targetId: `ConsumedOrder-${suffix}`,
+      now: new Date(issuedAt.getTime() + 30_000),
+    });
+    assert.equal(afterExpiry.status, "missing");
+
+    const wrongAction = await consumeDestructiveConfirmation({
+      chatId,
+      token: confirmation.token,
+      action: "cancel_reminder",
+      targetId: `ConsumedOrder-${suffix}`,
+      now: new Date(issuedAt.getTime() + 2_000),
+    });
+    assert.equal(wrongAction.status, "missing");
+
+    const wrongTarget = await consumeDestructiveConfirmation({
+      chatId,
+      token: confirmation.token,
+      action: "delete_document",
+      targetId: `ConsumedOrder-other-${suffix}`,
+      now: new Date(issuedAt.getTime() + 2_000),
+    });
+    assert.equal(wrongTarget.status, "missing");
+
+    const peekAfterConsume = await peekDestructiveConfirmationByToken({
+      chatId,
+      token: confirmation.token,
+      now: new Date(issuedAt.getTime() + 30_000),
+    });
+    assert.equal(peekAfterConsume.status, "missing");
+  });
+
+  const makeStubInterpreter = (params: {
+    text: string;
+    intent: "DELETE_DOCUMENT" | "CANCEL_REMINDER" | "REMOVE_TOPIC_WATCH";
+    parameters: Record<string, unknown>;
+    suggestedCapability: string;
+    suggestedPlaybook: string;
+  }) => async () => ({
+    interpretation: {
+      originalText: params.text,
+      interpretedText: params.text,
+      normalizedText: params.text,
+      intent: params.intent,
+      entities: {},
+      parameters: params.parameters,
+      contextReferences: [],
+      communicativePurpose: "request_action" as const,
+      tone: "serious" as const,
+      languageStyle: "standard" as const,
+      ambiguities: [],
+      confidence: 0.99,
+      requiresClarification: false,
+      suggestedCapability: params.suggestedCapability,
+      suggestedPlaybook: params.suggestedPlaybook,
+      reasoningSummary: "Stubbed interpretation for isolated DB test",
+    },
+    modelId: "test-stub",
+    promptVersion: 1,
+  });
+
   await test("synthetic document deletion executes once through orchestrator", async () => {
     const documentId = randomUUID();
     fixtureIds.push(documentId);
@@ -222,17 +306,31 @@ try {
       pageCount: 1,
     });
 
-    const request = await handleConversationMessage({
-      chatId,
+    const interpretLanguageUnderstanding = makeStubInterpreter({
       text: `Delete document ${documentId}`,
+      intent: "DELETE_DOCUMENT",
+      parameters: { documentId },
+      suggestedCapability: "document_delete",
+      suggestedPlaybook: "document-intelligence",
     });
+
+    const request = await handleConversationMessage(
+      {
+        chatId,
+        text: `Delete document ${documentId}`,
+      },
+      { interpretLanguageUnderstanding } as never
+    );
     const token = /CONFIRM ([0-9a-f-]{36})/i.exec(request.text)?.[1];
     assert.ok(token);
 
-    const confirmed = await handleConversationMessage({
-      chatId,
-      text: `CONFIRM ${token}`,
-    });
+    const confirmed = await handleConversationMessage(
+      {
+        chatId,
+        text: `CONFIRM ${token}`,
+      },
+      { interpretLanguageUnderstanding } as never
+    );
     assert.match(confirmed.text, /deleted/i);
 
     const rows = await db
@@ -259,17 +357,31 @@ try {
       nextNotifyAt: new Date(Date.now() + 3_600_000),
     });
 
-    const request = await handleConversationMessage({
-      chatId,
+    const interpretLanguageUnderstanding = makeStubInterpreter({
       text: `Cancel reminder ${reminderId}`,
+      intent: "CANCEL_REMINDER",
+      parameters: { reminderId },
+      suggestedCapability: "cancelReminder",
+      suggestedPlaybook: "reminder-management",
     });
+
+    const request = await handleConversationMessage(
+      {
+        chatId,
+        text: `Cancel reminder ${reminderId}`,
+      },
+      { interpretLanguageUnderstanding } as never
+    );
     const token = /CONFIRM ([0-9a-f-]{36})/i.exec(request.text)?.[1];
     assert.ok(token);
 
-    await handleConversationMessage({
-      chatId,
-      text: `CONFIRM ${token}`,
-    });
+    await handleConversationMessage(
+      {
+        chatId,
+        text: `CONFIRM ${token}`,
+      },
+      { interpretLanguageUnderstanding } as never
+    );
     const rows = await db
       .select({ status: reminders.status })
       .from(reminders)
@@ -287,17 +399,31 @@ try {
       keywords: ["batchc", suffix],
     });
 
-    const request = await handleConversationMessage({
-      chatId,
+    const interpretLanguageUnderstanding = makeStubInterpreter({
       text: `Remove topic watch ${name}`,
+      intent: "REMOVE_TOPIC_WATCH",
+      parameters: { watchName: name },
+      suggestedCapability: "deleteTopicWatcher",
+      suggestedPlaybook: "topic-monitoring",
     });
+
+    const request = await handleConversationMessage(
+      {
+        chatId,
+        text: `Remove topic watch ${name}`,
+      },
+      { interpretLanguageUnderstanding } as never
+    );
     const token = /CONFIRM ([0-9a-f-]{36})/i.exec(request.text)?.[1];
     assert.ok(token);
 
-    await handleConversationMessage({
-      chatId,
-      text: `CONFIRM ${token}`,
-    });
+    await handleConversationMessage(
+      {
+        chatId,
+        text: `CONFIRM ${token}`,
+      },
+      { interpretLanguageUnderstanding } as never
+    );
     const rows = await db
       .select({ id: topicWatchers.id })
       .from(topicWatchers)

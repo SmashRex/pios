@@ -162,7 +162,13 @@ export async function finishPlaybookExecution(
       })
       .where(eq(playbookExecutions.id, record.id));
   } catch (err) {
-    console.warn("[playbooks] could not persist execution finish:", (err as Error).message);
+    const finishErr = (err as Error).message;
+    console.warn("[playbooks] could not persist execution finish:", finishErr);
+    return {
+      ...updated,
+      durablyRecorded: false,
+      error: updated.error ?? `Execution finish persistence failed: ${finishErr}`,
+    };
   }
 
   return updated;

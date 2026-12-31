@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 
-process.env.NODE_ENV = "test";
-process.env.PIOS_DISABLE_DB_PERSISTENCE = "true";
-process.env.DATABASE_URL = "";
-process.env.GEMINI_API_KEY1 = "";
+import { installNoExternalFetchTrap, isolateOfflineTestEnv } from "./offline-test-env.js";
+
+isolateOfflineTestEnv();
+const fetchTrap = installNoExternalFetchTrap("test-ai-first-language-routing");
 
 const { interpretationToResolvedIntent } = await import("../src/ai/language-understanding.js");
 
@@ -44,4 +44,6 @@ const nigeriaNews = interpretationToResolvedIntent({
 assert.equal(nigeriaNews.intent, "GET_CATEGORY_NEWS");
 assert.equal(nigeriaNews.recommendedPlaybookId, "news-intelligence");
 
-console.log("PASS AI-first backend remaps news intents to active news-intelligence");
+assert.equal(fetchTrap.getAttemptCount(), 0, "Expected 0 outbound fetch attempts");
+fetchTrap.restore();
+console.log("PASS AI-first backend remaps news intents to active news-intelligence (0 outbound HTTP requests)");

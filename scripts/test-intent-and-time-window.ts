@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 
-process.env.NODE_ENV = "test";
-process.env.PIOS_DISABLE_DB_PERSISTENCE = "true";
-process.env.DATABASE_URL = "";
-process.env.GEMINI_API_KEY1 = "";
+import { installNoExternalFetchTrap, isolateOfflineTestEnv } from "./offline-test-env.js";
+
+isolateOfflineTestEnv();
+const fetchTrap = installNoExternalFetchTrap("test-intent-and-time-window");
 
 const [
   { resolveIntentDeterministic },
@@ -186,4 +186,6 @@ test("intent: Set a reminder for tomorrow resolves CREATE_REMINDER; Google Calen
   assert.equal(cal.intent, "UNSUPPORTED_CAPABILITY");
 });
 
-console.log(`\n${passed} intent & time-window tests passed`);
+assert.equal(fetchTrap.getAttemptCount(), 0, "Expected 0 outbound fetch attempts");
+fetchTrap.restore();
+console.log(`\n${passed} intent & time-window tests passed (0 outbound HTTP requests)`);

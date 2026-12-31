@@ -1,5 +1,10 @@
-import type { IntentId } from "../interaction/intent-contract.js";
-import type { PlaybookRegistryEntry } from "./types.js";
+import { intentIdSchema, type IntentId } from "../interaction/intent-contract.js";
+import {
+  getRequiredApprovalForIntent,
+  RUNTIME_CAPABILITY_MANIFEST,
+  type RuntimeCapabilitySpec,
+} from "./capabilities.js";
+import { playbookStatusSchema, type PlaybookRegistryEntry } from "./types.js";
 
 export const PLAYBOOK_REGISTRY: readonly PlaybookRegistryEntry[] = [
   {
@@ -19,6 +24,14 @@ export const PLAYBOOK_REGISTRY: readonly PlaybookRegistryEntry[] = [
     toolboxAssetIds: ["quality-gate-checklist", "story-analysis-template", "resolved-intent-schema"],
     qualityCheckIds: ["context_checked", "honest_capability_boundary"],
     requiresOwnerApprovalFor: [],
+    aiRequirements: {
+      task: "conversation",
+      minimumTier: "routine",
+      sensitivity: "standard",
+      outputContract: "text",
+      canDefer: false,
+      requiresClarificationOnFailure: false,
+    },
   },
   {
     id: "news-intelligence",
@@ -40,6 +53,15 @@ export const PLAYBOOK_REGISTRY: readonly PlaybookRegistryEntry[] = [
     toolboxAssetIds: ["news-source-evaluation", "news-brief-template", "story-analysis-template", "quality-gate-checklist"],
     qualityCheckIds: ["stored_source_references", "time_window_valid", "evidence_basis_disclosed"],
     requiresOwnerApprovalFor: [],
+    aiRequirements: {
+      task: "brief_selection",
+      requiredCapabilities: ["jsonMode"],
+      minimumTier: "routine",
+      sensitivity: "standard",
+      outputContract: "json",
+      canDefer: true,
+      requiresClarificationOnFailure: false,
+    },
   },
   {
     id: "topic-monitoring",
@@ -53,6 +75,15 @@ export const PLAYBOOK_REGISTRY: readonly PlaybookRegistryEntry[] = [
     toolboxAssetIds: ["news-source-evaluation", "quality-gate-checklist"],
     qualityCheckIds: ["watch_persistence_verified", "literal_matching_boundary"],
     requiresOwnerApprovalFor: ["delete_watch_if_ambiguous", "remove_topic_watch"],
+    aiRequirements: {
+      task: "classification",
+      requiredCapabilities: ["jsonMode"],
+      minimumTier: "routine",
+      sensitivity: "standard",
+      outputContract: "structured_schema",
+      canDefer: false,
+      requiresClarificationOnFailure: true,
+    },
   },
   {
     id: "document-intelligence",
@@ -66,6 +97,15 @@ export const PLAYBOOK_REGISTRY: readonly PlaybookRegistryEntry[] = [
     toolboxAssetIds: ["quality-gate-checklist"],
     qualityCheckIds: ["document_references_verified", "deletion_verified"],
     requiresOwnerApprovalFor: ["delete_document"],
+    aiRequirements: {
+      task: "document_analysis",
+      requiredCapabilities: ["documentAnalysis", "longContext"],
+      minimumTier: "heavy",
+      sensitivity: "sensitive",
+      outputContract: "text",
+      canDefer: true,
+      requiresClarificationOnFailure: true,
+    },
   },
   {
     id: "research-methodology",
@@ -79,6 +119,15 @@ export const PLAYBOOK_REGISTRY: readonly PlaybookRegistryEntry[] = [
     toolboxAssetIds: ["news-source-evaluation", "quality-gate-checklist"],
     qualityCheckIds: ["evidence_basis_disclosed", "no_fabricated_citations"],
     requiresOwnerApprovalFor: [],
+    aiRequirements: {
+      task: "research_synthesis",
+      requiredCapabilities: ["reasoning"],
+      minimumTier: "heavy",
+      sensitivity: "standard",
+      outputContract: "text",
+      canDefer: true,
+      requiresClarificationOnFailure: false,
+    },
   },
   {
     id: "reminder-management",
@@ -98,6 +147,15 @@ export const PLAYBOOK_REGISTRY: readonly PlaybookRegistryEntry[] = [
     toolboxAssetIds: ["quality-gate-checklist"],
     qualityCheckIds: ["reminder_persistence_verified", "reminder_schedule_verified"],
     requiresOwnerApprovalFor: ["cancel_reminder"],
+    aiRequirements: {
+      task: "structured_extraction",
+      requiredCapabilities: ["structuredOutput"],
+      minimumTier: "routine",
+      sensitivity: "standard",
+      outputContract: "structured_schema",
+      canDefer: false,
+      requiresClarificationOnFailure: true,
+    },
   },
   {
     id: "career-intelligence",
@@ -179,22 +237,137 @@ export const PLAYBOOK_REGISTRY: readonly PlaybookRegistryEntry[] = [
   },
 ];
 
+/**
+ * Explicit deterministic precedence rules for intents mapped to multiple
+ * playbooks (active or planned). Active candidates are always preferred over
+ * non-active ones; within active candidates, listed order wins.
+ */
+export const PLAYBOOK_INTENT_PRECEDENCE: Readonly<Partial<Record<IntentId, readonly string[]>>> = {
+  CONTINUE_STORY_DISCUSSION: ["news-intelligence", "general-conversation"],
+  GET_RESEARCH_INFORMATION: ["research-methodology", "research-library"],
+};
+
+function findDuplicates(values: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const duplicates: string[] = [];
+  for (const value of values) {
+    if (seen.has(value)) duplicates.push(value);
+    seen.add(value);
+  }
+  return duplicates;
+}
+
 export function validateRegistry(
-  entries: readonly PlaybookRegistryEntry[] = PLAYBOOK_REGISTRY
+  entries: readonly PlaybookRegistryEntry[] = PLAYBOOK_REGISTRY,
+  options: {
+    capabilityManifest?: Readonly<Record<string, RuntimeCapabilitySpec>>;
+    precedence?: Readonly<Partial<Record<IntentId, readonly string[]>>>;
+  } = {}
 ): { ok: true } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   const seenIds = new Set<string>();
   const seenPaths = new Set<string>();
+  const activeIntentOwners = new Map<IntentId, PlaybookRegistryEntry[]>();
+  const manifest = options.capabilityManifest ?? RUNTIME_CAPABILITY_MANIFEST;
+  const precedence = options.precedence ?? PLAYBOOK_INTENT_PRECEDENCE;
 
   for (const entry of entries) {
+    if (!/^[a-z0-9-]+$/.test(entry.id) || entry.id.length < 2 || entry.id.length > 80) {
+      errors.push(`Invalid playbook ID format: "${entry.id}"`);
+    }
     if (seenIds.has(entry.id)) errors.push(`Duplicate playbook ID: ${entry.id}`);
     seenIds.add(entry.id);
+
+    if (!entry.name || entry.name.trim().length < 2) {
+      errors.push(`Playbook "${entry.id}" has an invalid name`);
+    }
+    if (!/^\d+\.\d+\.\d+$/.test(entry.version)) {
+      errors.push(`Playbook "${entry.id}" has invalid semver version: "${entry.version}"`);
+    }
+    if (!playbookStatusSchema.safeParse(entry.status).success) {
+      errors.push(`Playbook "${entry.id}" has invalid status: "${String(entry.status)}"`);
+    }
+    if (!entry.description || entry.description.trim().length < 5) {
+      errors.push(`Playbook "${entry.id}" has an invalid description`);
+    }
+    if (
+      !entry.relativePath ||
+      entry.relativePath.includes("\0") ||
+      entry.relativePath.startsWith("/") ||
+      entry.relativePath.includes("..") ||
+      !entry.relativePath.endsWith(".md")
+    ) {
+      errors.push(`Playbook "${entry.id}" has invalid relativePath: "${entry.relativePath}"`);
+    }
     if (seenPaths.has(entry.relativePath)) {
       errors.push(`Duplicate playbook path: ${entry.relativePath}`);
     }
     seenPaths.add(entry.relativePath);
+
     if (entry.intents.length === 0) {
       errors.push(`Playbook ${entry.id} has no intents`);
+    }
+    for (const intent of entry.intents) {
+      if (!intentIdSchema.safeParse(intent).success) {
+        errors.push(`Playbook "${entry.id}" declares unknown intent: "${String(intent)}"`);
+      }
+    }
+    for (const dupIntent of findDuplicates(entry.intents)) {
+      errors.push(`Playbook "${entry.id}" has duplicate intent: ${dupIntent}`);
+    }
+    for (const dupCap of findDuplicates(entry.requiredCapabilities)) {
+      errors.push(`Playbook "${entry.id}" has duplicate requiredCapability: ${dupCap}`);
+    }
+    for (const dupAsset of findDuplicates(entry.toolboxAssetIds)) {
+      errors.push(`Playbook "${entry.id}" has duplicate toolboxAssetId: ${dupAsset}`);
+    }
+    for (const dupCheck of findDuplicates(entry.qualityCheckIds)) {
+      errors.push(`Playbook "${entry.id}" has duplicate qualityCheckId: ${dupCheck}`);
+    }
+    for (const dupApproval of findDuplicates(entry.requiresOwnerApprovalFor)) {
+      errors.push(`Playbook "${entry.id}" has duplicate requiresOwnerApprovalFor: ${dupApproval}`);
+    }
+
+    if (entry.status === "active") {
+      if (entry.requiredCapabilities.length === 0) {
+        errors.push(`Active playbook "${entry.id}" must declare at least one requiredCapability`);
+      }
+      for (const cap of entry.requiredCapabilities) {
+        const spec = manifest[cap];
+        if (!spec || !spec.implemented) {
+          errors.push(
+            `Active playbook "${entry.id}" requires unimplemented/unknown capability "${cap}"`
+          );
+        }
+      }
+      for (const intent of entry.intents) {
+        const requiredApproval = getRequiredApprovalForIntent(intent);
+        if (requiredApproval && !entry.requiresOwnerApprovalFor.includes(requiredApproval)) {
+          errors.push(
+            `Active playbook "${entry.id}" handles destructive intent "${intent}" without declaring requiresOwnerApprovalFor "${requiredApproval}"`
+          );
+        }
+        const owners = activeIntentOwners.get(intent) ?? [];
+        owners.push(entry);
+        activeIntentOwners.set(intent, owners);
+      }
+    }
+  }
+
+  for (const [intent, owners] of activeIntentOwners.entries()) {
+    if (owners.length <= 1) continue;
+    const explicitOrder = precedence[intent] ?? [];
+    const missingFromPrecedence = owners.filter((o) => !explicitOrder.includes(o.id));
+    if (missingFromPrecedence.length > 0) {
+      const priorities = owners.map((o) => o.priority);
+      const hasDistinctPriorities =
+        priorities.every((p): p is number => typeof p === "number" && Number.isFinite(p)) &&
+        new Set(priorities).size === priorities.length;
+      if (!hasDistinctPriorities) {
+        errors.push(
+          `Active intent "${intent}" has overlapping playbooks (${owners.map((o) => o.id).join(", ")}) without explicit precedence or distinct priorities`
+        );
+      }
     }
   }
 

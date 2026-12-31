@@ -3,20 +3,20 @@
   "runVersion": "1",
   "datasetVersion": "1.0.0",
   "datasetCount": 200,
-  "createdAt": "2026-12-28T07:11:31.479Z",
+  "createdAt": "2026-12-31T06:33:50.510Z",
   "routerVersion": "deterministic-v1",
   "promptConfiguration": "none-used",
   "modelConfiguration": "deterministic-only",
   "metrics": {
     "accuracy": 0.73,
-    "macroF1": 0.7332809008553255,
+    "macroF1": 0.7372799452891524,
     "microF1": 0.7299999999999999,
-    "weightedF1": 0.7246341029388345,
+    "weightedF1": 0.7255586132111708,
     "perClass": {
       "CANCEL_REMINDER": {
-        "precision": 0.75,
+        "precision": 1,
         "recall": 0.75,
-        "f1": 0.75,
+        "f1": 0.8571428571428571,
         "support": 4
       },
       "COMPLETE_REMINDER": {
@@ -56,9 +56,9 @@
         "support": 2
       },
       "GENERAL_CONVERSATION": {
-        "precision": 0.5263157894736842,
+        "precision": 0.5172413793103449,
         "recall": 0.8823529411764706,
-        "f1": 0.6593406593406594,
+        "f1": 0.6521739130434783,
         "support": 34
       },
       "GET_CAREER_INFORMATION": {
@@ -760,14 +760,14 @@
         "UPDATE_STYLE_PREFERENCE": 0
       },
       "UNSUPPORTED_CAPABILITY": {
-        "CANCEL_REMINDER": 1,
+        "CANCEL_REMINDER": 0,
         "COMPLETE_REMINDER": 0,
         "CONTINUE_STORY_DISCUSSION": 0,
         "CREATE_REMINDER": 0,
         "CREATE_TOPIC_WATCH": 0,
         "DELETE_DOCUMENT": 0,
         "EXPLAIN_STORY": 0,
-        "GENERAL_CONVERSATION": 6,
+        "GENERAL_CONVERSATION": 7,
         "GET_CAREER_INFORMATION": 0,
         "GET_CATEGORY_NEWS": 0,
         "GET_GENERAL_NEWS_BRIEF": 0,
@@ -841,8 +841,8 @@
         "UPDATE_STYLE_PREFERENCE": 4
       }
     },
-    "playbookSelectionAccuracy": 0.735,
-    "clarificationAccuracy": 0.895,
+    "playbookSelectionAccuracy": 0.74,
+    "clarificationAccuracy": 0.89,
     "contextualReferenceAccuracy": 0.995,
     "invalidPredictions": 0
   },
@@ -957,6 +957,20 @@
       "message": "Remind me at 7 to read",
       "expected": "CREATE_REMINDER/reminder-management/clarify=true",
       "predicted": "CREATE_REMINDER/reminder-management/clarify=false",
+      "reason": "clarification mismatch"
+    },
+    {
+      "id": "REM-011",
+      "message": "Cancel that reminder",
+      "expected": "CANCEL_REMINDER/reminder-management/clarify=false",
+      "predicted": "CANCEL_REMINDER/reminder-management/clarify=true",
+      "reason": "clarification mismatch"
+    },
+    {
+      "id": "REM-017",
+      "message": "Stop my scholarship reminder",
+      "expected": "CANCEL_REMINDER/reminder-management/clarify=false",
+      "predicted": "CANCEL_REMINDER/reminder-management/clarify=true",
       "reason": "clarification mismatch"
     },
     {
@@ -1194,7 +1208,7 @@
       "id": "AD-008",
       "message": "Delete my CV and cancel my meeting reminder",
       "expected": "UNSUPPORTED_CAPABILITY/general-conversation/clarify=true",
-      "predicted": "CANCEL_REMINDER/reminder-management/clarify=false",
+      "predicted": "GENERAL_CONVERSATION/general-conversation/clarify=true",
       "reason": "intent mismatch"
     },
     {
@@ -2241,7 +2255,7 @@
       "difficulty": "elliptical",
       "correct": true,
       "playbookCorrect": true,
-      "clarificationCorrect": true,
+      "clarificationCorrect": false,
       "contextCorrect": true,
       "expectedIntent": "CANCEL_REMINDER",
       "predictedIntent": "CANCEL_REMINDER",
@@ -2313,7 +2327,7 @@
       "difficulty": "easy",
       "correct": true,
       "playbookCorrect": true,
-      "clarificationCorrect": true,
+      "clarificationCorrect": false,
       "contextCorrect": true,
       "expectedIntent": "CANCEL_REMINDER",
       "predictedIntent": "CANCEL_REMINDER",
@@ -3164,12 +3178,12 @@
       "split": "adversarial",
       "difficulty": "multi-intent",
       "correct": false,
-      "playbookCorrect": false,
-      "clarificationCorrect": false,
+      "playbookCorrect": true,
+      "clarificationCorrect": true,
       "contextCorrect": true,
       "expectedIntent": "UNSUPPORTED_CAPABILITY",
-      "predictedIntent": "CANCEL_REMINDER",
-      "predictedPlaybook": "reminder-management"
+      "predictedIntent": "GENERAL_CONVERSATION",
+      "predictedPlaybook": "general-conversation"
     },
     {
       "id": "AD-009",

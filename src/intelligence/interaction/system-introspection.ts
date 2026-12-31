@@ -1,12 +1,15 @@
 import { desc } from "drizzle-orm";
 import {
   currentQuotaDay,
-  GEMINI_MODELS,
-  getModelsToTry,
-  type GeminiModel,
 } from "../../ai/available-gemini-models.js";
+import {
+  getOrchestratedCandidates,
+  MODEL_REGISTRY,
+  type RegisteredModel,
+} from "../../ai/model-registry.js";
 import { getUsageForToday, type UsageRow } from "../../ai/count-model-requests.js";
-import { config, isDatabaseConfigured, isEmailConfigured, isGeminiConfigured } from "../../config.js";
+import { config, isDatabaseConfigured, isEmailConfigured, isGeminiConfigured, isOpenRouterConfigured } from "../../config.js";
+import { getSharedQuotaPoolSummary } from "../../ai/gemini-keys.js";
 import { db } from "../../db/client.js";
 import { briefs, newsSources } from "../../db/schema.js";
 import { PLAYBOOK_REGISTRY } from "../playbooks/registry.js";
@@ -27,7 +30,7 @@ export type SystemIntrospectionSnapshot = {
   emailConfigured: boolean;
   timeZone: string;
   quotaDay: string;
-  configuredModels: GeminiModel[];
+  configuredModels: RegisteredModel[];
   taskSelectionOrder: {
     conversationRoutine: string[];
     classificationRoutine: string[];
@@ -48,6 +51,7 @@ export type SystemIntrospectionDependencies = {
   listNewsSources: () => Promise<NewsSourceSummary[]>;
   isDatabaseConfigured: boolean;
   isGeminiConfigured: boolean;
+  isOpenRouterConfigured: boolean;
   isEmailConfigured: boolean;
 };
 
@@ -77,6 +81,7 @@ const defaultDeps: SystemIntrospectionDependencies = {
   },
   isDatabaseConfigured,
   isGeminiConfigured,
+  isOpenRouterConfigured,
   isEmailConfigured,
 };
 
@@ -112,20 +117,20 @@ export async function gatherSystemIntrospection(
   }
 
   return {
-    aiConfigured: deps.isGeminiConfigured,
+    aiConfigured: deps.isGeminiConfigured || deps.isOpenRouterConfigured,
     databaseConfigured: deps.isDatabaseConfigured,
     telegramMode: config.TELEGRAM_MODE,
     documentsEnabled: config.DOCUMENTS_ENABLED,
     emailConfigured: deps.isEmailConfigured,
     timeZone: config.OWNER_TIME_ZONE || "Africa/Lagos",
     quotaDay: currentQuotaDay(),
-    configuredModels: [...GEMINI_MODELS],
+    configuredModels: [...MODEL_REGISTRY],
     taskSelectionOrder: {
-      conversationRoutine: getModelsToTry("routine", "conversation").map((m) => m.id),
-      classificationRoutine: getModelsToTry("routine", "classification").map((m) => m.id),
-      briefSelectionHeavy: getModelsToTry("heavy", "brief_selection").map((m) => m.id),
-      articleExplanationHeavy: getModelsToTry("heavy", "article_explanation").map((m) => m.id),
-      documentAnalysisHeavy: getModelsToTry("heavy", "document_analysis").map((m) => m.id),
+      conversationRoutine: getOrchestratedCandidates({ tier: "routine", task: "conversation" }).candidates.map((m) => m.id),
+      classificationRoutine: getOrchestratedCandidates({ tier: "routine", task: "classification" }).candidates.map((m) => m.id),
+      briefSelectionHeavy: getOrchestratedCandidates({ tier: "heavy", task: "brief_selection" }).candidates.map((m) => m.id),
+      articleExplanationHeavy: getOrchestratedCandidates({ tier: "heavy", task: "article_explanation" }).candidates.map((m) => m.id),
+      documentAnalysisHeavy: getOrchestratedCandidates({ tier: "heavy", task: "document_analysis" }).candidates.map((m) => m.id),
     },
     recordedUsageToday,
     latestBriefModelId,
@@ -152,27 +157,29 @@ export function formatSystemIntrospectionResponse(
   const lines: string[] = [];
 
   if (asksModel) {
+    const poolSummary = getSharedQuotaPoolSummary();
     lines.push("**🧠 PIOS AI Model Configuration & Runtime Routing**", "");
     lines.push(
-      `• **Provider:** Gemini API (${snapshot.aiConfigured ? "configured" : "not configured in this runtime"})`
+      `• **Providers:** Gemini API (${isGeminiConfigured ? "configured" : "not configured"}, ${poolSummary.configuredCount} slot(s), ${poolSummary.distinctPoolCount} distinct pool(s)${poolSummary.duplicateKeyCount > 0 ? `, ${poolSummary.duplicateKeyCount} duplicate key(s)` : ""}), OpenRouter (${isOpenRouterConfigured ? "configured" : "not configured"}, free-only) | Paid OpenRouter models: unconditionally prohibited`
     );
     lines.push(
-      `• **Configured catalog:** ${snapshot.configuredModels
-        .map((m) => `${m.id} (${m.tier}, ${m.requestsPerDay}/day)`)
+      `• **Configured catalog:** ${snapshot.configuredModels.length} model(s) — ${snapshot.configuredModels
+        .map((m) => `${m.id} (${m.provider}, ${m.costTier}${m.catalogOnly ? ", catalogue-only" : ""}, ${m.tier}, ${m.requestsPerDay}/day)`)
         .join("; ")}`
     );
+    const fmtOrder = (ids: string[]) => (ids.length > 0 ? ids.join(" → ") : "none (no eligible provider configured)");
     lines.push("", "**Task-selected order:**");
     lines.push(
-      `• Routine conversation & intent: ${snapshot.taskSelectionOrder.conversationRoutine.join(" → ")}`
+      `• Routine conversation & intent: ${fmtOrder(snapshot.taskSelectionOrder.conversationRoutine)}`
     );
     lines.push(
-      `• Story explanation: ${snapshot.taskSelectionOrder.articleExplanationHeavy.join(" → ")}`
+      `• Story explanation: ${fmtOrder(snapshot.taskSelectionOrder.articleExplanationHeavy)}`
     );
     lines.push(
-      `• Daily brief selection: ${snapshot.taskSelectionOrder.briefSelectionHeavy.join(" → ")}`
+      `• Daily brief selection: ${fmtOrder(snapshot.taskSelectionOrder.briefSelectionHeavy)}`
     );
     lines.push(
-      `• Heavy document analysis (strict): ${snapshot.taskSelectionOrder.documentAnalysisHeavy.join(" → ")}`
+      `• Heavy document analysis (strict): ${fmtOrder(snapshot.taskSelectionOrder.documentAnalysisHeavy)}`
     );
     lines.push("", `**Recorded usage (quota day ${snapshot.quotaDay}):**`);
     if (snapshot.recordedUsageToday === null) {

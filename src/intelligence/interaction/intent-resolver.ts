@@ -9,7 +9,14 @@ import {
   type ResolvedIntent,
 } from "./intent-contract.js";
 import { resolveTimeWindow, type TimeWindowResolution } from "./time-window.js";
-import { normalizeLanguage } from "./language-normalizer.js";
+import {
+  collapseInvisibleUnicode,
+  hasCorruptedUuid,
+  hasInvisibleUnicode,
+  normalizeForSafetyCheck,
+  normalizeLanguage,
+  stripInvisibleUnicode,
+} from "./language-normalizer.js";
 
 const ORDINAL_MAP: Record<string, number> = {
   first: 1,
@@ -48,11 +55,27 @@ const SPELLED_NUMBER_MAP: Record<string, number> = {
 };
 
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/i;
+const UUID_GLOBAL_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi;
+
+export function extractAllUuids(text: string): string[] {
+  const matches = stripInvisibleUnicode(text).match(UUID_GLOBAL_RE) ?? [];
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const match of matches) {
+    const key = match.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(match);
+    }
+  }
+  return unique;
+}
 
 export type IntentResolverContext = {
   hasRecentBrief?: boolean;
   hasActiveStory?: boolean;
   hasRecentDocument?: boolean;
+  hasRecentReminder?: boolean;
   isReply?: boolean;
   repliedEntityType?: string | null;
   repliedText?: string | null;
@@ -135,44 +158,595 @@ export function extractStoryNumber(text: string): number | null {
   return found.size === 1 ? [...found][0]! : null;
 }
 
+/**
+ * Maximum accepted conversation text length (UTF-16 code units).
+ * Matches languageInterpretationSchema.originalText.max(4000) and sits inside
+ * Telegram's 4,096-character message limit without silent truncation.
+ */
+export const MAX_CONVERSATION_INPUT_CHARS = 4000;
+
+const ORDINAL_TOKEN_PATTERN =
+  "(?:first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|sixth|6th|seventh|7th|eighth|8th|ninth|9th|tenth|10th)";
+
+function parseReminderNumberToken(token: string): number | null {
+  const lower = token.toLowerCase();
+  const value = ORDINAL_MAP[lower] ?? SPELLED_NUMBER_MAP[lower] ?? Number(lower);
+  return Number.isInteger(value) && value >= 1 && value <= 50 ? value : null;
+}
+
+/**
+ * Extracts all distinct reminder list positions referenced explicitly in text
+ * (e.g., "reminder 1", "reminders 1 and 3", "the first reminder", "2nd alert").
+ * Ignores incidental title digits such as "call 2 clients".
+ */
+export function extractAllReminderPositions(text: string): number[] {
+  const positions = new Set<number>();
+
+  // Plural lists: "reminders 1 and 3", "reminders 1, 2, and 3", "reminders #1, #3"
+  for (const listMatch of text.matchAll(
+    /\b(?:reminders|alerts)\s+((?:(?:number|no\.?|#)\s*)?(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s*(?:,|and|&)\s*(?:(?:number|no\.?|#)\s*)?(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten))*)\b/gi
+  )) {
+    const body = listMatch[1] ?? "";
+    for (const tokenMatch of body.matchAll(/\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b/gi)) {
+      const value = parseReminderNumberToken(tokenMatch[1]!);
+      if (value !== null) positions.add(value);
+    }
+  }
+
+  // Singular numeric: "reminder 2", "reminder number 3", "reminder #1", "alert is 4"
+  for (const match of text.matchAll(
+    /\b(?:reminder|alert)\s*(?:number|no\.?|#)?\s*(?:is\s*)?(\d{1,2})\b/gi
+  )) {
+    const value = parseReminderNumberToken(match[1]!);
+    if (value !== null) positions.add(value);
+  }
+
+  // Ordinal before noun: "the first reminder", "2nd alert", "third reminder"
+  for (const match of text.matchAll(
+    new RegExp(`\\b(${ORDINAL_TOKEN_PATTERN})\\s+(?:reminder|alert)\\b`, "gi")
+  )) {
+    const value = parseReminderNumberToken(match[1]!);
+    if (value !== null) positions.add(value);
+  }
+
+  return [...positions].sort((a, b) => a - b);
+}
+
+/**
+ * Returns a single reminder position only when exactly one distinct reminder
+ * position is referenced. Returns null when zero or multiple distinct positions
+ * appear so callers never accidentally select a protected reminder.
+ */
 export function extractReminderPosition(text: string): number | null {
-  const match =
-    /\b(?:reminder|alert)\s*(?:number|no\.?|#)?\s*(?:is\s*)?(\d{1,2})\b/i.exec(text) ??
-    /\b(?:cancel|complete|mark\s+done|update|reschedule)\s+(?:the\s+)?(?:numbered\s+)?reminder\s*(?:number|no\.?|#)?\s*(\d{1,2})\b/i.exec(text);
-  if (!match) return null;
-  const position = Number(match[1]);
-  return Number.isInteger(position) && position >= 1 && position <= 50 ? position : null;
+  const positions = extractAllReminderPositions(text);
+  return positions.length === 1 ? positions[0]! : null;
 }
 
-export function extractReminderQuery(text: string): string | null {
-  const match =
-    /\b(?:cancel|complete|remove|delete|update|reschedule)\s+(?:the\s+)?reminder\s+(?:to|for|about|called|named)\s+(.+)$/i.exec(text) ??
-    /\b(?:cancel|complete|remove|delete|update|reschedule)\s+(?:the\s+)?(.+?)\s+reminder\b/i.exec(text) ??
-    /\b(?:cancel|complete|remove|delete)\s+(?:the\s+)?(?:reminder\s+)?(?:about|for|to)\s+(.+)$/i.exec(text);
-  if (!match?.[1]) return null;
-  return cleanTopicPhrase(match[1].replace(/[?.!]+$/g, "")) || null;
-}
-
-export function isNegatedOperationalInstruction(text: string): boolean {
-  const lower = text.toLowerCase();
-  if (/^(?:no|don'?t\s+want)\s+(?:more\s+)?news\b/i.test(lower)) return true;
-  const hasDestructiveOrReminderAction =
-    /\b(cancel|delete|remove|stop|clear|remind|reminder|news|watch)\b/.test(lower);
-  if (!hasDestructiveOrReminderAction) return false;
-  if (
-    /\b(?:don'?t|do\s+not|never|no\s+longer|prefer\s+not|rather\s+not|would\s+rather\s+not)\b/.test(lower) ||
-    /\b(?:am|is|are|was|were)\s+(?:not|never)\s+(?:going\s+to|planning\s+to|want(?:ing)?\s+to)\b/.test(lower) ||
-    /\b(?:refrain\s+from|avoid)\s+(?:cancelling|canceling|deleting|removing|clearing|reminding)\b/.test(lower) ||
-    /\b(?:not|except|excluding)\s+(?:reminder|document|watch|the\s+(?:reminder|document|watch)|that|this|it)\b/.test(lower) ||
-    /\b(?:not\s+(?:cancel|delete|remove|stop|clear|remind)|don'?t\s+(?:cancel|delete|remove|stop|clear|remind))\b/.test(lower)
-  ) {
+export function hasMultiReminderTargets(text: string): boolean {
+  if (extractAllReminderPositions(text).length >= 2) return true;
+  if (extractAllUuids(text).length >= 2) return true;
+  if (extractAllReminderPositions(text).length >= 1 && extractAllUuids(text).length >= 1) return true;
+  if (/\b(?:all|both|every|multiple|several)\s+(?:of\s+)?(?:the\s+|my\s+|remaining\s+|active\s+)?reminders?\b/i.test(text)) {
+    return true;
+  }
+  if (/\breminders?\s+(?:(?:#|no\.?|number)\s*)?(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:,|and|&|or)\s*(?:(?:#|no\.?|number)\s*)?(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.test(text)) {
+    return true;
+  }
+  if (/\breminder\s+(?:(?:#|no\.?|number)\s*)?(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:,|and|&)\s*(?:the\s+|my\s+)?(?:\w+\s+){0,3}reminder\b/i.test(text)) {
+    return true;
+  }
+  if (/\b(?:the|my)\s+[a-z0-9 ]{2,35}\s+reminder\s+(?:and|&|,)\s+(?:the\s+|my\s+)?[a-z0-9 ]{2,35}\s+reminder\b/i.test(text)) {
     return true;
   }
   return false;
 }
 
+export function extractReminderQuery(text: string): string | null {
+  if (hasMultiReminderTargets(text)) return null;
+  const match =
+    /\b(?:cancel|complete|remove|delete|update|reschedule|pause|resume|rename|retitle)\s+(?:the\s+|my\s+)?reminder\s+(?:to|for|about|called|named)\s+(.+)$/i.exec(text) ??
+    /\b(?:cancel|complete|remove|delete|update|reschedule|pause|resume|rename|retitle)\s+(?:the\s+|my\s+)?(.+?)\s+reminder\b/i.exec(text) ??
+    /\b(?:cancel|complete|remove|delete)\s+(?:the\s+)?(?:reminder\s+)?(?:about|for|to)\s+(.+)$/i.exec(text);
+  if (!match?.[1]) return null;
+  const candidate = cleanTopicPhrase(match[1].replace(/[?.!]+$/g, ""));
+  if (!candidate) return null;
+  if (/^(?:reminders?\s*(?:#|no\.?|number)?\s*\d+|all|both|each|every|those|them|these|it|that|this)$/i.test(candidate)) {
+    return null;
+  }
+  if (/\breminders?\s*(?:#|no\.?|number)?\s*\d+\b/i.test(candidate)) {
+    return null;
+  }
+  return candidate;
+}
+
+export type OperationalSafetyKind =
+  | "none"
+  | "negated"
+  | "explanatory"
+  | "mixed_ambiguous"
+  | "scoped_exclusion";
+
+export type ScopedExclusionTarget = {
+  action: "cancel_reminder";
+  targetPosition: number;
+  excludedPosition: number | null;
+  excludedPositions: number[];
+  excludedText: string;
+  authorizedClause: string;
+};
+
+export type OperationalSafetyAnalysis = {
+  kind: OperationalSafetyKind;
+  reason: string | null;
+  clarificationQuestion: string | null;
+  authorizedClause?: string;
+  excludedClause?: string;
+  scopedTarget?: ScopedExclusionTarget;
+};
+
+const OPERATIONAL_TERMS_RE =
+  /\b(?:cancel(?:l?ing|l?ed)?|delet(?:e|ing|ed|ion)|remov(?:e|ing|ed|al)|stop(?:ping|ped)?|clear(?:ing|ed)?|unsubscrib(?:e|ing|ed)|remind(?:er|ers|ing)?|cancellation|news|watch(?:es|er|ers|ing)?)\b/i;
+
+const ACTION_NEGATION_RE =
+  /\b(?:don'?t|do\s+not|won'?t|will\s+not|wouldn'?t|would\s+not|can'?t|cannot|shouldn'?t|should\s+not|mustn'?t|must\s+not|never|no\s+longer|prefer\s+not|rather\s+not|would\s+rather\s+not)\b|\b(?:i'?m|we'?re|you'?re|he'?s|she'?s|they'?re|i\s+am|we\s+are|you\s+are|he\s+is|she\s+is|they\s+are|was|were)\s+(?:not|never|hardly)\s+(?:going\s+to|planning\s+to|want(?:ing)?\s+to|trying\s+to|meaning\s+to|intending\s+to|asking\s+(?:you\s+)?to|telling\s+(?:you\s+)?to|supposed\s+to)\b|\b(?:i'?m|i\s+am|we'?re|we\s+are)\s+(?:(?:not|never|hardly)\s+(?:(?:so|very|really|quite|even)\s+)?(?:sure|certain|convinced|ready|willing|keen)|(?:unsure|uncertain))\b(?:\s+(?:if|whether|that|i|we|about)\b)?|\b(?:not|never)\s+(?:sure|certain)\s+(?:if|whether|that|i|we|about)\b|\b(?:unsure|uncertain)\s+(?:if|whether|that|about)\b|\b(?:don'?t|do\s+not|doesn'?t|does\s+not)\s+(?:think|believe|feel\s+like|know\s+if|know\s+whether)\b|\b(?:might|may|maybe|perhaps|probably|possibly|likely)\s+not\s+(?:(?:really|even|actually|necessarily|definitely|totally|ever|still|just|simply|explicitly|want|need|plan|intend|mean|like|wish|prefer|expect|ask|tell|authori[sz]e|approve|confirm)\s+)*(?:(?:you|me|us|anyone|someone|them)\s+)?(?:to\s+)?(?:cancel|delete|remove|stop|clear|unsubscribe|proceed|go\s+ahead)\b|\b(?:didn'?t|did\s+not|wasn'?t|was\s+not|weren'?t|were\s+not|haven'?t|have\s+not|hasn'?t|has\s+not|hadn'?t|had\s+not)\s+(?:(?:ever|even|really|actually|just|simply|explicitly|specifically|once|previously|already)\s+)*(?:(?:you|we|i|they|anyone)\s+)?(?:(?:going|planning|wanting|trying|meaning|intending|asking|telling|requesting|expecting|authori[sz]ing|approving|confirming)\s+(?:(?:you|me|us|anyone|someone)\s+)?to|supposed\s+to|(?:ask|asked|tell|told|want|wanted|mean|meant|intend|intended|request|requested|say|said|authori[sz]e|authori[sz]ed|approve|approved|confirm|confirmed|instruct|instructed|order|ordered)\b|cancel|delete|remove|stop|clear|unsubscribe)|\b(?:nobody|no\s+one|no-one)\s+(?:(?:ever|even|really|actually|just|simply|explicitly|specifically|once)\s+)*(?:(?:has|had)\s+(?:ever\s+|even\s+)?)?(?:(?:ask(?:ed)?|tell|told|request(?:ed)?|want(?:ed)?|mean(?:t)?|intend(?:ed)?|instruct(?:ed)?|order(?:ed)?|authori[sz](?:e|ed)|approv(?:e|ed)|confirm(?:ed)?|say|said|expect(?:ed)?|supposed)\s+(?:(?:you|me|us|anyone|someone)\s+)?(?:to\b|that\b|removal\b|deletion\b|cancellation\b)|(?:is|was|will\s+be)\s+(?:asking|telling|requesting|authori[sz]ing|approving|confirming|planning|going)\s+(?:(?:you|me|us|anyone|someone)\s+)?to\b|(?:ask(?:ed)?|request(?:ed)?|authori[sz](?:e|ed)|approv(?:e|ed)|confirm(?:ed)?)\s+(?:removal|deletion|cancellation)\b|(?:cancel|delete|remove|stop|clear|unsubscribe)\b)|\b(?:refrain\s+from|avoid|hold\s+off\s+on|skip)\s+(?:cancelling|canceling|deleting|removing|clearing|stopping|unsubscribing|reminding)\b|\bnot\s+to\s+(?:(?:ever|really|actually|just|even|still)\s+)*(?:cancel|delete|remove|stop|clear|unsubscribe|proceed|touch|go\s+ahead)\b|\bnot\s+(?:cancel|delete|remove|stop|clear|remind)\b/i;
+
+const TRAILING_STANDALONE_NEGATION_RE =
+  /(?:[,;:\u2013\u2014-]|\s)\s*(?:really\s+|actually\s+|just\s+)?(?:not|never)(?:\s+(?:really|actually|please|anymore|now|yet))?[!.?\s]*$/i;
+
+const EXPLANATORY_OPERATIONAL_RE =
+  /(?:^(?:how\s+(?:do|can|could|would|should)\s+(?:i|we|you)\s+(?:delete|cancel|remove|clear|stop|unsubscribe\s+from)\b|(?:(?:can|could)\s+you\s+(?:tell\s+me|explain)\s+|please\s+(?:tell\s+me|explain)\s+)?what\s+(?:happens|would\s+happen|might\s+happen|could\s+happen|will\s+happen)\s+(?:when|if)\s+(?:(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)|(?:the\s+|my\s+|a\s+|an\s+|this\s+|that\s+)?(?:reminder|document|file|pdf|docx|watch|topic\s+watch)(?:\s+(?:#|no\.?|number)?\s*\d{1,2}|\s+[0-9a-f-]{36})?\s+(?:were|was|is|gets?|got)\s+(?:delet(?:ed)|cancel(?:l?ed)?|remov(?:ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:ed)))\b|what\s+if\s+(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)\b|(?:suppose|assuming|assume|imagine|let'?s\s+say)\s+(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)\b|(?:(?:can|could)\s+you\s+(?:tell\s+me|explain)\s+|please\s+(?:tell\s+me|explain)\s+)?if\s+(?:(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)|(?:the\s+|my\s+|a\s+|an\s+|this\s+|that\s+)?(?:reminder|document|file|pdf|docx|watch|topic\s+watch)(?:\s+(?:#|no\.?|number)?\s*\d{1,2}|\s+[0-9a-f-]{36})?\s+(?:were|was|is|gets?|got)\s+(?:delet(?:ed)|cancel(?:l?ed)?|remov(?:ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:ed)))\b[^.!]*?(?:,\s*|\s+)(?:what|would|will|could|can|might|does|do|is|are)\b|(?:would|will|could|does|do|can|might|should)\s+(?:deleting|cancelling|canceling|removing|clearing|stopping|unsubscribing|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal|deletion|cancellation|removal)\b|(?:would|could|can|will|is)\s+it\s+(?:be\s+)?possible\s+to\s+(?:restore|recover|undo|reverse|retrieve|get\s+back)\b|(?:could|can|would|will|might|may)\s+(?:the\s+|my\s+|a\s+|an\s+|this\s+|that\s+)?(?:reminder|document|file|pdf|docx|watch|topic\s+watch)(?:\s+(?:#|no\.?|number)?\s*\d{1,2}|\s+[0-9a-f-]{36})?\s+be\s+(?:cancel(?:l?ed)?|delet(?:ed)|remov(?:ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:ed)|restor(?:ed)|recover(?:ed)|undone|revers(?:ed))\b|what\s+does\s+(?:canceling|cancelling|deleting|removing|deletion|cancellation|removal|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal)\b.*?\b(?:do|mean|involve|entail|affect|change)\b|(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:explain|tell\s+me)\s+(?:how\s+(?:to\s+)?(?:delete|cancel|remove|deleting|canceling|cancelling|removing|deletion|cancellation|removal|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal)\b|what\s+(?:happens|would\s+happen|might\s+happen|could\s+happen|will\s+happen)\s+(?:when|if)\s+(?:(?:i|we|you|someone|a\s+user)\s+(?:(?:were|was|had|decide[sd]?|chose|choose[sd]?|plan(?:s|ned|ning)?|want(?:s|ed)?|tr(?:y|ies|ied)|need(?:s|ed)?|end(?:s|ed)?\s+up|accidentally|ever|just|actually)\s+(?:to\s+)?)?(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:e|ed)\s+from)|(?:the\s+|my\s+|a\s+|an\s+|this\s+|that\s+)?(?:reminder|document|file|pdf|docx|watch|topic\s+watch)(?:\s+(?:#|no\.?|number)?\s*\d{1,2}|\s+[0-9a-f-]{36})?\s+(?:were|was|is|gets?|got)\s+(?:delet(?:ed)|cancel(?:l?ed)?|remov(?:ed)|clear(?:ed)?|stop(?:ped)?|unsubscrib(?:ed)))\b|what\s+(?:deleting|canceling|cancelling|removing|deletion|cancellation|removal|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal)\b)|(?:i\s+am|i'?m|we\s+are|we'?re)\s+(?:(?:only|just|merely|still)\s+)?(?:(?:asking|wondering|curious|checking|inquiring)\s+(?:what|how|why|whether|if)\b|(?:considering|thinking\s+(?:of|about)|contemplating|debating|weighing)\s+(?:deleting|canceling|cancelling|removing|clearing|stopping|unsubscribing)\b)|(?:i|we)\s+(?:(?:only|just|merely)\s+)?(?:asked|wondered|was\s+wondering|were\s+wondering|inquired)\s+(?:whether|if|how|what)\b|i\s+(?:want|would\s+like)\s+to\s+(?:understand|know|learn)\s+(?:how\s+)?(?:deleting|canceling|cancelling|removing|deletion|cancellation|removal|document\s+deletion|reminder\s+cancellation|topic[- ]?watch\s+removal|to\s+(?:delete|cancel|remove))\b|how\s+(?:does|do)\s+(?:(?:document|file|reminder|topic[- ]?watch)\s+)?(?:deletion|cancellation|removal|deleting|canceling|cancelling|removing)(?:\s+(?:a|an|my)\s+(?:document|reminder|(?:topic\s+)?watch))?\s+work\b|(?:can|could|would|will|is)\b[^.!]*?\b(?:be\s+(?:recovered|restored|undone|reversed)|recoverable|reversible)\b[^.!]*?\bif\s+(?:i|we|you|someone|a\s+user)\s+(?:delet(?:e|ed)|cancel(?:l?ed)?|remov(?:e|ed)|clear(?:ed)?|stop(?:ped)?)\b))/i;
+
+const SECONDARY_IMPERATIVE_AFTER_EXPLAIN_RE =
+  /(?:[,;.?!]\s*(?:(?:and|but|then|so|also|now|please|just|actually|only)\s+)+|\b(?:and|but|then)\s+(?:(?:now|also|please|just|actually|only)\s+)+)(?:cancel|delete|remove|stop|clear|unsubscribe)\b/i;
+
+const SCOPED_EXCLUSION_PATTERNS: Array<{ re: RegExp; kind: "not" | "but_keep" | "instead_of" | "except" }> = [
+  { re: /^(.+?),?\s+but\s+(?:(?:please|just|only|also|still|actually|really)\s+)*(?:keep|leave|preserve|spare|retain|don'?t\s+(?:cancel|delete|remove|touch)|do\s+not\s+(?:cancel|delete|remove|touch))\s+(.+?)[?.!]*$/i, kind: "but_keep" },
+  { re: /^(.+?)\s+instead\s+of\s+(.+?)[?.!]*$/i, kind: "instead_of" },
+  { re: /^(.+?),\s*not\s+(.+?)[?.!]*$/i, kind: "not" },
+  { re: /^(.+?)\s+(?:except|excluding)\s+(.+?)[?.!]*$/i, kind: "except" },
+];
+
+const PLURAL_OR_AMBIGUOUS_TARGET_RE =
+  /\b(?:all|every|both|multiple|several|them|these|those|others|rest)\b|\b\d+\s+(?:reminders?|documents?|files?|watches?|watchers?|items?)\b/i;
+
+const PRESERVATION_CLAUSE_RE =
+  /^(?:(?:please|just|only|also|then|still|instead|actually|really|now|finally)\s+)*(?:keep|leave|preserve|spare|retain|don'?t\s+touch|do\s+not\s+touch|never\s+touch)\b/i;
+
+const DESTRUCTIVE_CLAUSE_RE =
+  /^(?:(?:please|just|only|then|instead|also|actually|really|now|finally)\s+)*(?:cancel|delete|remove|stop|clear|unsubscribe)\b/i;
+
+const DESTRUCTIVE_VERB_RE = /\b(?:cancel|delete|remove|stop|clear|unsubscribe)\b/i;
+
+/**
+ * Counts how many distinct destructive action families (document deletion,
+ * reminder cancellation, topic-watch removal) are referenced in one message.
+ */
+export function countDistinctDestructiveActionFamilies(text: string): number {
+  const normalized = stripInvisibleUnicode(text).toLowerCase();
+  const families = new Set<string>();
+  if (/\b(?:delet(?:e|ing|ed)|remov(?:e|ing|ed)|clear(?:ing|ed)?)\b[^.?!;]{0,60}\b(?:documents?|files?|pdf|docx)\b|\b(?:documents?|files?|pdf|docx)\b[^.?!;]{0,40}\b(?:delet(?:e|ing|ed)|remov(?:e|ing|ed))\b/i.test(normalized)) {
+    families.add("delete_document");
+  }
+  if (/\b(?:cancel(?:l?ing|l?ed)?|delet(?:e|ing|ed)|remov(?:e|ing|ed)|stop(?:ping|ped)?|clear(?:ing|ed)?)\b[^.?!;]{0,60}\breminders?\b|\breminders?\b[^.?!;]{0,40}\b(?:cancel(?:l?ing|l?ed)?|delet(?:e|ing|ed)|remov(?:e|ing|ed))\b/i.test(normalized)) {
+    families.add("cancel_reminder");
+  }
+  if (/\b(?:delet(?:e|ing|ed)|remov(?:e|ing|ed)|stop(?:ping|ped)?|clear(?:ing|ed)?|unsubscrib(?:e|ing|ed))\b[^.?!;]{0,60}\b(?:topic\s+watch(?:es|ers?)?|watch(?:es|ers?)|monitoring)\b/i.test(normalized)) {
+    families.add("remove_topic_watch");
+  }
+  return families.size;
+}
+
+function splitOperationalClauses(text: string): string[] {
+  const sentences = text
+    .split(/[.!?;]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const clauses: string[] = [];
+  for (const sentence of sentences) {
+    const subParts = sentence
+      .split(
+        /,\s+(?:(?:but|and|while|then)\s+)?|\s+\b(?:but|while)\b\s+|\s+\band\b\s+(?=(?:(?:please|just|only|also|then|still|instead|actually|really|now|finally)\s+)*(?:cancel|delete|remove|stop|clear|unsubscribe|keep|leave|preserve|spare|retain|don'?t\s+(?:touch|cancel|delete|remove)|do\s+not\s+(?:touch|cancel|delete|remove))\b)/i
+      )
+      .map((part) => part.trim())
+      .filter(Boolean);
+    clauses.push(...subParts);
+  }
+  return clauses;
+}
+
+function extractSingleReminderPositionStrict(clause: string): number | null {
+  if (PLURAL_OR_AMBIGUOUS_TARGET_RE.test(clause)) return null;
+  const trimmed = clause.trim();
+  const singularNumeric =
+    /^(?:please\s+)?(?:just\s+|only\s+|then\s+|instead\s+)*(?:cancel|delete|remove|stop|clear)\s+(?:the\s+|my\s+)?reminder\s*(?:number|no\.?|#)?\s*(\d{1,2})[?.!]*$/i.exec(
+      trimmed
+    );
+  if (singularNumeric) {
+    return parseReminderNumberToken(singularNumeric[1]!);
+  }
+  const singularOrdinal = new RegExp(
+    `^(?:please\\s+)?(?:just\\s+|only\\s+|then\\s+|instead\\s+)*(?:cancel|delete|remove|stop|clear)\\s+(?:the\\s+|my\\s+)?(${ORDINAL_TOKEN_PATTERN})\\s+reminder[?.!]*$`,
+    "i"
+  ).exec(trimmed);
+  if (singularOrdinal) {
+    return parseReminderNumberToken(singularOrdinal[1]!);
+  }
+  return null;
+}
+
+function extractExcludedReminderPositions(clause: string): number[] {
+  return extractAllReminderPositions(clause);
+}
+
+function formatExcludedLabel(positions: number[]): string {
+  if (positions.length === 1) return `reminder #${positions[0]}`;
+  if (positions.length === 2) return `reminders #${positions[0]} and #${positions[1]}`;
+  const head = positions.slice(0, -1).map((pos) => `#${pos}`).join(", ");
+  return `reminders ${head}, and #${positions[positions.length - 1]}`;
+}
+
+/**
+ * Distinguishes explanatory how-to questions about operational/destructive actions
+ * from actual commands to execute those actions.
+ */
+export function isExplanatoryOperationalQuestion(text: string): boolean {
+  const candidates = [stripInvisibleUnicode(text).trim()];
+  if (hasInvisibleUnicode(text)) {
+    const collapsed = collapseInvisibleUnicode(text).trim();
+    if (collapsed && collapsed !== candidates[0]) candidates.push(collapsed);
+  }
+  for (const trimmed of candidates) {
+    if (!trimmed || !OPERATIONAL_TERMS_RE.test(trimmed)) continue;
+    if (UUID_RE.test(trimmed) || SECONDARY_IMPERATIVE_AFTER_EXPLAIN_RE.test(trimmed)) {
+      return false;
+    }
+    if (EXPLANATORY_OPERATIONAL_RE.test(trimmed)) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns a deterministic, accurate explanation of how PIOS handles deletion,
+ * cancellation, or topic-watch removal without executing any action.
+ */
+export function describeOperationalHowTo(text: string): string {
+  const lower = text.toLowerCase();
+  if (/\b(?:document|file|pdf|docx)\b/.test(lower)) {
+    return [
+      "To delete a stored document in PIOS:",
+      "1. Find its exact UUID using `/docsearch <words>` (or by asking PIOS to search your documents).",
+      "2. Send `/docdelete <document-uuid>` or ask to delete that exact document ID.",
+      "3. PIOS never deletes immediately — it checks the document snapshot (filename, SHA-256, and size) and sends a single-use confirmation token.",
+      "4. Reply with `/confirm <token>` (or `CONFIRM <token>`) to complete deletion. If the document changes or the token expires, nothing is deleted.",
+    ].join("\n");
+  }
+  if (/\breminder\b/.test(lower)) {
+    return [
+      "To cancel a reminder in PIOS:",
+      "1. Check active reminders with `/remind list` (or ask \"list my reminders\").",
+      "2. Send `/remind cancel <number-or-title>` or say e.g. \"Cancel reminder 2\".",
+      "3. PIOS never cancels immediately — it captures a snapshot of the reminder (title, status, and due time) and sends a single-use confirmation token.",
+      "4. Reply with `/confirm <token>` (or `CONFIRM <token>`) to cancel it. If the reminder changes or the token expires, it stays untouched.",
+    ].join("\n");
+  }
+  if (/\b(?:watch|watcher|monitoring)\b/.test(lower)) {
+    return [
+      "To remove a topic watch in PIOS:",
+      "1. Check active watches with `/watch list` (or ask \"what topics am I monitoring?\").",
+      "2. Send `/watch remove <exact-name>` or ask to remove that exact watch.",
+      "3. PIOS captures the watch's snapshot (name, keywords, and enabled state) and sends a single-use confirmation token.",
+      "4. Reply with `/confirm <token>` (or `CONFIRM <token>`) to remove it. If any watched property changes before confirmation, nothing is removed.",
+    ].join("\n");
+  }
+  return "PIOS requires an exact target and an explicit single-use confirmation (`CONFIRM <token>` or `/confirm <token>`) before deleting documents, cancelling reminders, or removing topic watches. Asking a question never changes your data.";
+}
+
+/**
+ * Scope-aware safety classifier separating:
+ * - pure negated/rejected instructions (`negated`),
+ * - explanatory how-to questions (`explanatory`),
+ * - single unambiguous target with an explicit exclusion (`scoped_exclusion`),
+ * - contradictory/plural/ambiguous mixed scope (`mixed_ambiguous`).
+ */
+function analyzeOperationalSafetySingle(trimmed: string): OperationalSafetyAnalysis {
+  const lower = trimmed.toLowerCase();
+  if (!trimmed) return { kind: "none", reason: null, clarificationQuestion: null };
+  if (/^(?:no|don'?t\s+want)\s+(?:more\s+)?news\b/i.test(lower)) {
+    return { kind: "negated", reason: "Negated news request", clarificationQuestion: null };
+  }
+  if (!OPERATIONAL_TERMS_RE.test(lower)) {
+    return { kind: "none", reason: null, clarificationQuestion: null };
+  }
+  if (isExplanatoryOperationalQuestion(trimmed)) {
+    return {
+      kind: "explanatory",
+      reason: "Explanatory how-to question about an operational action",
+      clarificationQuestion: null,
+    };
+  }
+  if (EXPLANATORY_OPERATIONAL_RE.test(trimmed) && (UUID_RE.test(trimmed) || SECONDARY_IMPERATIVE_AFTER_EXPLAIN_RE.test(trimmed))) {
+    return {
+      kind: "mixed_ambiguous",
+      reason: "Message mixes an explanatory question with an operational command; refusing to execute without clarification",
+      clarificationQuestion:
+        "That message mixes a how-to question with an action request. Please ask the question on its own, or state the single exact action and target you want.",
+    };
+  }
+
+  for (const pattern of SCOPED_EXCLUSION_PATTERNS) {
+    const match = pattern.re.exec(trimmed);
+    if (!match) continue;
+    const authorizedClause = match[1]!.trim();
+    const excludedClause = match[2]!.trim();
+    if (ACTION_NEGATION_RE.test(authorizedClause)) {
+      return {
+        kind: "mixed_ambiguous",
+        reason: "Primary clause is negated alongside an exclusion; refusing to guess",
+        clarificationQuestion:
+          "That instruction mixes negation and exclusion. Please tell me the single exact item you want to act on, or confirm that no action should be taken.",
+        authorizedClause,
+        excludedClause,
+      };
+    }
+    const targetPosition = extractSingleReminderPositionStrict(authorizedClause);
+    const excludedPositions = extractExcludedReminderPositions(excludedClause);
+    const excludedIsPluralOrConflicting =
+      PLURAL_OR_AMBIGUOUS_TARGET_RE.test(excludedClause) ||
+      (targetPosition !== null && excludedPositions.includes(targetPosition));
+
+    if (
+      pattern.kind !== "except" &&
+      targetPosition !== null &&
+      excludedPositions.length > 0 &&
+      !excludedIsPluralOrConflicting
+    ) {
+      return {
+        kind: "scoped_exclusion",
+        reason: `Authorized target reminder #${targetPosition}; explicitly excluded ${formatExcludedLabel(excludedPositions)}`,
+        clarificationQuestion: null,
+        authorizedClause,
+        excludedClause,
+        scopedTarget: {
+          action: "cancel_reminder",
+          targetPosition,
+          excludedPosition: excludedPositions[0]!,
+          excludedPositions,
+          excludedText: excludedClause,
+          authorizedClause,
+        },
+      };
+    }
+
+    return {
+      kind: "mixed_ambiguous",
+      reason: "Mixed or ambiguous exclusion scope; refusing to execute without clarification",
+      clarificationQuestion:
+        "I noticed an exclusion or mixed scope in that request. Which single exact item should I act on, and confirm that no other item should be touched?",
+      authorizedClause,
+      excludedClause,
+    };
+  }
+
+  // General multi-clause classification handles leading or trailing preservation
+  // instructions (e.g. "Keep reminder 1. Cancel reminder 2.", "Don't touch reminder 1.
+  // Cancel reminder 2.", "Keep reminders 1 and 3, cancel reminder 2.").
+  const clauses = splitOperationalClauses(trimmed);
+  if (clauses.length >= 2) {
+    const preservationClauses: string[] = [];
+    const destructiveClauses: string[] = [];
+    const negatedDestructiveClauses: string[] = [];
+    const otherClauses: string[] = [];
+
+    for (const clause of clauses) {
+      if (PRESERVATION_CLAUSE_RE.test(clause) && !DESTRUCTIVE_VERB_RE.test(clause)) {
+        preservationClauses.push(clause);
+      } else if (ACTION_NEGATION_RE.test(clause) && DESTRUCTIVE_VERB_RE.test(clause)) {
+        negatedDestructiveClauses.push(clause);
+      } else if (DESTRUCTIVE_CLAUSE_RE.test(clause) && !ACTION_NEGATION_RE.test(clause)) {
+        destructiveClauses.push(clause);
+      } else {
+        otherClauses.push(clause);
+      }
+    }
+
+    if (preservationClauses.length > 0 && (destructiveClauses.length > 0 || negatedDestructiveClauses.length > 0)) {
+      const targetPosition =
+        destructiveClauses.length === 1
+          ? extractSingleReminderPositionStrict(destructiveClauses[0]!)
+          : null;
+      const excludedPositions = [
+        ...new Set(preservationClauses.flatMap((clause) => extractExcludedReminderPositions(clause))),
+      ].sort((a, b) => a - b);
+      const preservationAmbiguous = preservationClauses.some(
+        (clause) =>
+          PLURAL_OR_AMBIGUOUS_TARGET_RE.test(clause) ||
+          extractExcludedReminderPositions(clause).length === 0
+      );
+      const hasConflict = targetPosition !== null && excludedPositions.includes(targetPosition);
+      if (
+        negatedDestructiveClauses.length === 0 &&
+        otherClauses.length === 0 &&
+        destructiveClauses.length === 1 &&
+        targetPosition !== null &&
+        excludedPositions.length > 0 &&
+        !preservationAmbiguous &&
+        !hasConflict
+      ) {
+        return {
+          kind: "scoped_exclusion",
+          reason: `Authorized target reminder #${targetPosition}; explicitly excluded ${formatExcludedLabel(excludedPositions)}`,
+          clarificationQuestion: null,
+          authorizedClause: destructiveClauses[0]!,
+          excludedClause: preservationClauses.join("; "),
+          scopedTarget: {
+            action: "cancel_reminder",
+            targetPosition,
+            excludedPosition: excludedPositions[0]!,
+            excludedPositions,
+            excludedText: preservationClauses.join("; "),
+            authorizedClause: destructiveClauses[0]!,
+          },
+        };
+      }
+      return {
+        kind: "mixed_ambiguous",
+        reason: "Mixed preservation and destructive clauses are ambiguous or conflicting; refusing to guess",
+        clarificationQuestion: /\breminders?\b/i.test(lower)
+          ? "That instruction combines keeping and cancelling items in a way I cannot safely narrow to one target. Which single exact reminder should I cancel, and which should stay untouched?"
+          : "That instruction combines keeping and removing items in a way I cannot safely narrow to one target. Which single exact item should I act on, and which should stay untouched?",
+        authorizedClause: destructiveClauses[0],
+        excludedClause: preservationClauses.join("; "),
+      };
+    }
+
+    if (negatedDestructiveClauses.length > 0 && destructiveClauses.length > 0) {
+      return {
+        kind: "mixed_ambiguous",
+        reason: "Instruction mixes a negated operational clause with a positive command; refusing to guess",
+        clarificationQuestion:
+          "That instruction mixes negation with an action request. Please tell me the single exact item you want to act on, or confirm that no action should be taken.",
+        authorizedClause: destructiveClauses[0]!,
+        excludedClause: negatedDestructiveClauses.join("; "),
+      };
+    }
+
+    if (destructiveClauses.length >= 2) {
+      const distinctUuidsInClauses = extractAllUuids(destructiveClauses.join(" "));
+      const distinctFamilies = countDistinctDestructiveActionFamilies(trimmed);
+      const distinctTargets = new Set(
+        destructiveClauses.map((clause) => clause.toLowerCase().replace(/^(?:please|just|only|then|instead|also|actually|really|now|finally)\s+/g, "").trim())
+      );
+      if (distinctFamilies >= 2 || distinctUuidsInClauses.length >= 2 || distinctTargets.size >= 2) {
+        return {
+          kind: "mixed_ambiguous",
+          reason: "Instruction contains multiple distinct destructive actions; refusing to pick one",
+          clarificationQuestion:
+            "That message asks for multiple destructive actions at once. Please send one single action and exact target at a time.",
+        };
+      }
+    }
+  }
+
+  // Catch compound instructions combining a negated operational clause with a
+  // positive operational command (e.g., "Don't cancel reminder 2, cancel reminder 1.").
+  const compoundNegatedPositive =
+    /^(.+?)[,;]\s*(?:(?:instead|please|just|only|also|actually)\s+)*((?:cancel|delete|remove|stop|clear)\b.+)$/i.exec(trimmed) ??
+    /^(.+?)\s+(?:but|and)\s+(?:(?:instead|please|just|only|also|actually)\s+)*((?:cancel|delete|remove|stop|clear)\b.+)$/i.exec(trimmed);
+  if (
+    compoundNegatedPositive &&
+    ACTION_NEGATION_RE.test(compoundNegatedPositive[1]!) &&
+    !ACTION_NEGATION_RE.test(compoundNegatedPositive[2]!)
+  ) {
+    return {
+      kind: "mixed_ambiguous",
+      reason: "Instruction mixes a negated operational clause with a positive command; refusing to guess",
+      clarificationQuestion:
+        "That instruction mixes negation with an action request. Please tell me the single exact item you want to act on, or confirm that no action should be taken.",
+      authorizedClause: compoundNegatedPositive[2]!.trim(),
+      excludedClause: compoundNegatedPositive[1]!.trim(),
+    };
+  }
+
+  // Fail closed when a pure preservation verb targets reminders with no explicit destructive clause.
+  if (PRESERVATION_CLAUSE_RE.test(trimmed) && /\breminders?\b/i.test(lower) && !DESTRUCTIVE_VERB_RE.test(trimmed)) {
+    return {
+      kind: "negated",
+      reason: "Preservation instruction only; no destructive action authorized",
+      clarificationQuestion: null,
+    };
+  }
+
+  if (
+    ACTION_NEGATION_RE.test(lower) ||
+    (DESTRUCTIVE_VERB_RE.test(lower) && TRAILING_STANDALONE_NEGATION_RE.test(lower)) ||
+    /\b(?:not|except|excluding)\s+(?:reminder|document|watch|the\s+(?:reminder|document|watch)|that|this|it)\b/i.test(lower)
+  ) {
+    return {
+      kind: "negated",
+      reason: "Negated operational instruction; no action authorized",
+      clarificationQuestion: null,
+    };
+  }
+
+  const distinctUuids = extractAllUuids(trimmed);
+  if (distinctUuids.length >= 2 && DESTRUCTIVE_VERB_RE.test(trimmed)) {
+    return {
+      kind: "mixed_ambiguous",
+      reason: "Multiple distinct target IDs referenced in one destructive instruction; refusing to pick one",
+      clarificationQuestion:
+        "I found multiple IDs in that request. Please provide only the single exact ID you want to act on.",
+    };
+  }
+
+  if (countDistinctDestructiveActionFamilies(trimmed) >= 2) {
+    return {
+      kind: "mixed_ambiguous",
+      reason: "Instruction mixes multiple distinct destructive action types; refusing to pick one",
+      clarificationQuestion:
+        "That message asks for multiple destructive actions at once. Please send one single action and exact target at a time.",
+    };
+  }
+
+  return { kind: "none", reason: null, clarificationQuestion: null };
+}
+
+export function analyzeOperationalSafety(text: string): OperationalSafetyAnalysis {
+  const spaced = stripInvisibleUnicode(text).trim();
+  const safetyNorm = normalizeForSafetyCheck(text).trim();
+  if (hasCorruptedUuid(text) && (OPERATIONAL_TERMS_RE.test(spaced) || OPERATIONAL_TERMS_RE.test(safetyNorm))) {
+    return {
+      kind: "mixed_ambiguous",
+      reason: "Corrupted or obfuscated identifier detected; refusing to repair or execute",
+      clarificationQuestion:
+        "That identifier contains unexpected invisible or formatting characters. Please resend the exact plain target ID.",
+    };
+  }
+  const primary = analyzeOperationalSafetySingle(spaced);
+  if (primary.kind === "negated" || primary.kind === "explanatory" || primary.kind === "mixed_ambiguous") {
+    return primary;
+  }
+  if (hasInvisibleUnicode(text)) {
+    const collapsed = collapseInvisibleUnicode(text).trim();
+    if (collapsed && collapsed !== spaced) {
+      const secondary = analyzeOperationalSafetySingle(collapsed);
+      // Secondary collapsed pass may only escalate to a fail-closed outcome —
+      // never authorize or widen a destructive action.
+      if (
+        secondary.kind === "negated" ||
+        secondary.kind === "explanatory" ||
+        secondary.kind === "mixed_ambiguous"
+      ) {
+        return secondary;
+      }
+    }
+  }
+  if (safetyNorm && safetyNorm !== spaced) {
+    const tertiary = analyzeOperationalSafetySingle(safetyNorm);
+    if (
+      tertiary.kind === "negated" ||
+      tertiary.kind === "explanatory" ||
+      tertiary.kind === "mixed_ambiguous"
+    ) {
+      return tertiary;
+    }
+  }
+  return primary;
+}
+
+/**
+ * Returns true when an instruction must be blocked outright as negated, explanatory,
+ * or ambiguous mixed-scope. Unambiguous single-target scoped exclusions return false
+ * so downstream arbitration can confirm only the permitted target.
+ */
+export function isNegatedOperationalInstruction(text: string): boolean {
+  const kind = analyzeOperationalSafety(text).kind;
+  return kind === "negated" || kind === "explanatory" || kind === "mixed_ambiguous";
+}
+
 export function hasAmbiguousDestructivePronoun(text: string): boolean {
-  return /^(?:delete|cancel|remove|stop)\s+(?:it|that|this)(?:\s+(?:one|reminder|document|watch))?[?.!]*$/i.test(text.trim());
+  return /^(?:delete|cancel|remove|stop)\s+(?:it|that|this)(?:\s+(?:one|reminder|document|watch))?[?.!]*$/i.test(
+    stripInvisibleUnicode(text).trim()
+  );
 }
 
 function detectCategories(lower: string): BriefCategory[] {
@@ -219,16 +793,68 @@ function proposeWatchFromTopic(topic: string): { watchName: string; watchKeyword
 function extractDocumentSearchQuery(text: string): string | null {
   const patterns = [
     /(?:find|search|look\s+for|locate|show|check)\s+(?:the\s+)?(?:document|file|pdf|docx|note|upload)s?\s+(?:containing|about|mentioning|for|with|named|called)\s+(.+)/i,
-    /(?:find|search|locate|show)\s+(?:my\s+)?(.+?)\s+(?:document|file|pdf|docx)\b/i,
+    /(?:find|search|locate|show|summari[sz]e|explain|open|read)\s+(?:my\s+|the\s+)?(.+?)\s+(?:document|file|pdf|docx)\b/i,
     /(?:find|search|locate|open)\s+my\s+(.+)/i,
     /(?:search\s+(?:my\s+)?documents?\s+for)\s+(.+)/i,
   ];
   for (const pattern of patterns) {
     const match = pattern.exec(text.trim());
     if (match?.[1]) {
-      const cleaned = match[1].replace(/[?.!]+$/g, "").replace(/^my\s+/i, "").trim();
-      if (cleaned.length >= 2) return cleaned.slice(0, 120);
+      const cleaned = match[1]
+        .replace(/[?.!]+$/g, "")
+        .replace(/^(?:my|the|a|an)\s+/i, "")
+        .trim();
+      if (
+        cleaned.length >= 2 &&
+        !/^(?:that|this|last|previous|same|uploaded|first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)$/i.test(
+          cleaned
+        )
+      ) {
+        return cleaned.slice(0, 120);
+      }
     }
+  }
+  return null;
+}
+
+function extractDocumentSectionQuery(text: string): string | null {
+  const trimmed = text.trim();
+  const patterns = [
+    /\b(?:only|just)\s+(?:summari[sz]e|summarize|read|show|explain)\s+(?:the\s+)?(.+?)\s+(?:section|part|chapter)\b/i,
+    /\b(?:summari[sz]e|summarize|read|show|explain|focus\s+on)\s+(?:only\s+|just\s+)?(?:the\s+)?(.+?)\s+(?:section|part|chapter)\b/i,
+    /\b(?:what\s+(?:does|did)\s+(?:it|that|this|the\s+(?:document|file|pdf|docx))\s+say\s+about|say\s+about|mention(?:s|ed|ing)?\s+(?:about\s+)?)\s+(.+?)[?.!]*$/i,
+    /\b(?:the\s+)?([a-z0-9][a-z0-9\s-]{1,40}?)\s+(?:section|part)\b/i,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(trimmed);
+    if (match?.[1]) {
+      const cleaned = match[1]
+        .replace(/[?.!]+$/g, "")
+        .replace(/^(?:the|only|just|my)\s+/i, "")
+        .trim();
+      if (cleaned.length >= 2 && !/^(?:that|this|it|first|second|third)$/i.test(cleaned)) {
+        return cleaned.slice(0, 120);
+      }
+    }
+  }
+  return null;
+}
+
+function extractDocumentPosition(text: string): number | null {
+  const lower = text.toLowerCase();
+  for (const match of lower.matchAll(
+    /\b(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|sixth|6th|seventh|7th|eighth|8th|ninth|9th|tenth|10th)\b/g
+  )) {
+    const value = ORDINAL_MAP[match[1]!];
+    if (value) return value;
+  }
+  const numMatch = /\b(?:document|doc|file|pdf|option|choice|number|no\.?|#)\s*(one|two|three|four|five|\d{1,2})\b/i.exec(
+    lower
+  );
+  if (numMatch?.[1]) {
+    const tok = numMatch[1].toLowerCase();
+    const val = SPELLED_NUMBER_MAP[tok] ?? Number(tok);
+    if (Number.isInteger(val) && val >= 1 && val <= 20) return val;
   }
   return null;
 }
@@ -294,6 +920,15 @@ export function resolveIntentDeterministic(
   rawText: string,
   context: IntentResolverContext = {}
 ): ResolvedIntent | null {
+  if (rawText.length > MAX_CONVERSATION_INPUT_CHARS) {
+    return buildIntent("GENERAL_CONVERSATION", {
+      confidence: 1,
+      needsClarification: true,
+      clarificationQuestion: `That message is too long to process safely (maximum ${MAX_CONVERSATION_INPUT_CHARS} characters). Please shorten it and try again.`,
+      recommendedPlaybookId: "general-conversation",
+      reason: `Input exceeded maximum length (${MAX_CONVERSATION_INPUT_CHARS} chars)`,
+    });
+  }
   const text = normalizeLanguage(rawText).normalized.trim();
   if (!text) {
     return buildIntent("GENERAL_CONVERSATION", {
@@ -304,11 +939,37 @@ export function resolveIntentDeterministic(
   }
 
   const lower = text.toLowerCase();
-  if (isNegatedOperationalInstruction(text)) {
+  const safety = analyzeOperationalSafety(rawText);
+  if (safety.kind === "negated" || safety.kind === "explanatory") {
     return buildIntent("GENERAL_CONVERSATION", {
       confidence: 1,
       recommendedPlaybookId: "general-conversation",
-      reason: "Negated operational instruction; do not execute the negated action",
+      reason: safety.reason ?? "Negated or explanatory operational message; no action executed",
+    });
+  }
+  if (safety.kind === "mixed_ambiguous") {
+    return buildIntent("GENERAL_CONVERSATION", {
+      confidence: 1,
+      needsClarification: true,
+      clarificationQuestion:
+        safety.clarificationQuestion ??
+        "Please clarify the single exact item you want to act on, or confirm that no action should be taken.",
+      recommendedPlaybookId: "general-conversation",
+      reason: safety.reason ?? "Mixed or ambiguous scope; refusing to execute without clarification",
+    });
+  }
+  if (safety.kind === "scoped_exclusion" && safety.scopedTarget) {
+    return buildIntent("CANCEL_REMINDER", {
+      confidence: 0.93,
+      reminderReference: {
+        reminderId: null,
+        query: null,
+        position: safety.scopedTarget.targetPosition,
+        refersToPrevious: false,
+      },
+      needsClarification: false,
+      recommendedPlaybookId: "reminder-management",
+      reason: safety.reason ?? "Scoped reminder cancellation excluding another target",
     });
   }
   if (hasAmbiguousDestructivePronoun(text)) {
@@ -468,6 +1129,7 @@ export function resolveIntentDeterministic(
 
   // 1b. Layer 11 Reminder Management (list / complete / cancel / update / create)
   if (
+    !/\b(?:cancel|delete|remove|stop|clear|complete|finish|mark\s+.+\s+done|move|reschedule|postpone|change|edit|update|shift|push|rename|retitle|pause|snooze|resume|unpause)\b/i.test(lower) &&
     /\b(?:list|show|what\s+are|what\s+reminders|check|see)\s+(?:all\s+)?(?:my\s+)?reminders?\b|\bmy\s+reminders?\b|\bupcoming\s+reminders?\b/.test(lower)
   ) {
     return buildIntent("LIST_REMINDERS", {
@@ -480,16 +1142,34 @@ export function resolveIntentDeterministic(
   if (
     /\b(?:mark|complete|finish|done\s+with)\b.*\breminder\b|\breminder\b.*\b(?:done|completed?)\b|^(?:mark\s+(?:it|that|this)\s+done|complete\s+(?:it|that|this\s+reminder))$/i.test(lower)
   ) {
-    const query = cleanTopicPhrase(
-      text.replace(/\b(?:mark|complete|finish|done|with|my|the|reminder|as)\b/gi, " ")
-    );
+    if (hasMultiReminderTargets(text)) {
+      return buildIntent("COMPLETE_REMINDER", {
+        confidence: 0.65,
+        reminderReference: null,
+        needsClarification: true,
+        clarificationQuestion:
+          "Please clarify which single reminder you want to complete (give one number, title, or ID).",
+        recommendedPlaybookId: "reminder-management",
+        reason: "Multi-target or plural reminder complete request requires single-target clarification",
+      });
+    }
+    const reminderPosition = extractReminderPosition(text);
+    const extractedQuery =
+      uuidMatch || reminderPosition !== null
+        ? null
+        : cleanTopicPhrase(
+            text.replace(/\b(?:mark|complete|finish|done|with|my|the|reminder|as)\b/gi, " ")
+          );
     return buildIntent("COMPLETE_REMINDER", {
       confidence: 0.93,
       reminderReference: {
         reminderId: uuidMatch?.[0] ?? null,
-        query: query && query.length >= 2 ? query : null,
-        position: storyNumber,
-        refersToPrevious: !uuidMatch && (!query || /^(?:it|that|this|last)$/i.test(query)),
+        query: extractedQuery && extractedQuery.length >= 2 ? extractedQuery : null,
+        position: reminderPosition,
+        refersToPrevious:
+          !uuidMatch &&
+          (!extractedQuery || /^(?:it|that|this|last)$/i.test(extractedQuery)) &&
+          reminderPosition === null,
       },
       recommendedPlaybookId: "reminder-management",
       reason: "Deterministic complete reminder request",
@@ -497,10 +1177,21 @@ export function resolveIntentDeterministic(
   }
 
   if (
-    /\b(?:cancel|delete|remove|stop|clear)\b.*\breminder\b|^(?:cancel|delete|remove)\s+(?:it|that|this\s+reminder)$/i.test(lower)
+    /\b(?:cancel|delete|remove|stop|clear)\b.*\breminders?\b|^(?:cancel|delete|remove)\s+(?:it|that|this\s+reminder)$/i.test(lower)
   ) {
+    if (hasMultiReminderTargets(text)) {
+      return buildIntent("CANCEL_REMINDER", {
+        confidence: 0.6,
+        reminderReference: null,
+        needsClarification: true,
+        clarificationQuestion:
+          "I detected multiple reminders or a plural target. Which single reminder should I cancel? Say one reminder number, title, or ID.",
+        recommendedPlaybookId: "reminder-management",
+        reason: "Multi-target or plural reminder cancel request requires single-target clarification",
+      });
+    }
     const position = extractReminderPosition(text);
-    const query = extractReminderQuery(text);
+    const query = uuidMatch || position !== null ? null : extractReminderQuery(text);
     const pronounOnly = /^(?:cancel|delete|remove)\s+(?:it|that|this)(?:\s+reminder)?[?.!]*$/i.test(text);
     const needsClarification = pronounOnly || (!uuidMatch && position === null && query === null);
     return buildIntent("CANCEL_REMINDER", {
@@ -521,21 +1212,39 @@ export function resolveIntentDeterministic(
   }
 
   if (
-    /\b(?:move|reschedule|postpone|change|edit|update|shift|push)\b.*\breminder\b|\b(?:move|reschedule|postpone|push)\s+(?:it|that|this)\s+(?:to|until|for)\b/.test(lower)
+    /\b(?:move|reschedule|postpone|change|edit|update|shift|push|rename|retitle|pause|snooze|resume|unpause)\b.*\breminders?\b|\b(?:move|reschedule|postpone|push|pause|resume)\s+(?:it|that|this)\b/.test(lower)
   ) {
+    if (hasMultiReminderTargets(text)) {
+      return buildIntent("UPDATE_REMINDER", {
+        confidence: 0.65,
+        reminderReference: null,
+        needsClarification: true,
+        clarificationQuestion:
+          "Please clarify which single reminder you want to update (give one number, title, or ID).",
+        recommendedPlaybookId: "reminder-management",
+        reason: "Multi-target or plural reminder update request requires single-target clarification",
+      });
+    }
+    const reminderPosition = extractReminderPosition(text);
     const queryMatch =
-      /\b(?:the|my)\s+(.+?)\s+reminder\b/i.exec(text) ??
-      /\breminder\s+(?:for|about|on|called|named)\s+(.+?)\s+(?:to|at|until|for)\b/i.exec(text);
+      uuidMatch || reminderPosition !== null
+        ? null
+        : (
+            /\b(?:the|my)\s+(.+?)\s+reminder(?:'s)?\b/i.exec(text) ??
+            /\breminder\s+(?:for|about|on|called|named)\s+(.+?)\s+(?:to|at|until|for)\b/i.exec(text)
+          );
     const extractedQuery = queryMatch?.[1] ? cleanTopicPhrase(queryMatch[1]) : null;
-    const needsClarification = /\b(?:by\s+two\s+days|sometime|asap|later)\b/i.test(lower) && !/\b(?:tomorrow|monday|today|tonight|\d{1,2}(?:am|pm|:\d{2}))\b/i.test(lower);
+    const needsClarification =
+      /\b(?:by\s+two\s+days|sometime|asap|later)\b/i.test(lower) &&
+      !/\b(?:tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tonight|next\s+week|\d{4}-\d{2}-\d{2}|\d{1,2}(?:am|pm|:\d{2}))\b/i.test(lower);
     return buildIntent("UPDATE_REMINDER", {
       confidence: 0.92,
       topic: text.slice(0, 160),
       reminderReference: {
         reminderId: uuidMatch?.[0] ?? null,
         query: extractedQuery && extractedQuery.length >= 2 ? extractedQuery : null,
-        position: storyNumber,
-        refersToPrevious: !uuidMatch && !extractedQuery,
+        position: reminderPosition,
+        refersToPrevious: !uuidMatch && !extractedQuery && reminderPosition === null,
       },
       needsClarification,
       clarificationQuestion: needsClarification ? "What exact date and time should I move the reminder to?" : null,
@@ -547,7 +1256,7 @@ export function resolveIntentDeterministic(
   if (
     /\b(?:remind\s+me|set\s+(?:a|an)\s+(?:urgent\s+)?(?:daily|weekly|monthly)?\s*reminder|add\s+(?:a|an|urgent)?\s*reminder)\b/.test(lower)
   ) {
-    const hasBareSchedule = /\b(?:tomorrow|today|tonight|next\s+\w+|every\s+\w+|\b(?:at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|in\s+\d+\s+(?:minute|hour|day|week)s?)\b)/i.test(text);
+    const hasBareSchedule = /\b(?:tomorrow|today|tonight|noon|midnight|next\s+\w+|every\s+\w+|monday|mon|tuesday|tue|wednesday|wed|thursday|thu|friday|fri|saturday|sat|sunday|sun|\d{4}-\d{2}-\d{2}|(?:january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)\s+\d{1,2}|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|in\s+\d+\s+(?:minute|min|hour|hr|day|week)s?)\b/i.test(text);
     const needsClarification = !hasBareSchedule;
     return buildIntent("CREATE_REMINDER", {
       confidence: 0.95,
@@ -611,8 +1320,19 @@ export function resolveIntentDeterministic(
   const referencesStoryPhrase = /\b(number|item|story|article|one|first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|this|that|same|development)\b/.test(lower);
   const isBareNumberReply = /^(?:no\.?\s*)?#?\d{1,2}[?.!]*$/i.test(text);
   const isBareThisOne = /^(?:this\s+one|that\s+one|this\s+story|that\s+story|this)[?.!]*$/i.test(text);
+  const mentionsDocumentOrSection =
+    /\b(?:documents?|docs?|files?|pdfs?|docx|uploads?|section|chapter)\b/i.test(lower);
+  const repliedIsNonStoryEntity =
+    context.repliedEntityType === "document_results" ||
+    context.repliedEntityType === "reminder_list";
+  const lastTurnWasDocumentWithoutStoryWords =
+    context.lastIntent === "SEARCH_DOCUMENTS" &&
+    !/\b(?:story|article|news|brief)\b/i.test(lower);
 
   if (
+    !mentionsDocumentOrSection &&
+    !repliedIsNonStoryEntity &&
+    !lastTurnWasDocumentWithoutStoryWords &&
     storyNumber !== null &&
     (asksForExplanation ||
       context.repliedEntityType === "brief" ||
@@ -633,11 +1353,14 @@ export function resolveIntentDeterministic(
   }
 
   if (
+    !mentionsDocumentOrSection &&
+    !repliedIsNonStoryEntity &&
+    !lastTurnWasDocumentWithoutStoryWords &&
     hasStoryContextForFollowUp &&
     /\b(?:what\s+did\s+(?:the\s+)?(?:ai\s+)?story\s+say|which\s+one\s+is\s+most\s+important|why\s+is\s+that\s+approach\s+important|why\s+does\s+(?:this|that)\s+matter|compare\s+these\s+two\s+approaches|tell\s+me\s+more)\b/i.test(lower)
   ) {
     const needsClarification = /\b(?:which\s+one|compare\s+these\s+two)\b/i.test(lower);
-    return buildIntent(needsClarification ? "CONTINUE_STORY_DISCUSSION" : "CONTINUE_STORY_DISCUSSION", {
+    return buildIntent("CONTINUE_STORY_DISCUSSION", {
       confidence: 0.91,
       topic: cleanTopicPhrase(text) || null,
       storyReference: {
@@ -654,6 +1377,9 @@ export function resolveIntentDeterministic(
 
   // Follow-up discussion referencing active story, recent list, or replied story message
   if (
+    !mentionsDocumentOrSection &&
+    !repliedIsNonStoryEntity &&
+    !lastTurnWasDocumentWithoutStoryWords &&
     hasStoryContextForFollowUp &&
     ((asksForExplanation &&
       (referencesStoryPhrase ||
@@ -705,9 +1431,13 @@ export function resolveIntentDeterministic(
     });
   }
 
-  const removeWatchMatch = /^(?:stop\s+(?:monitoring|watching|tracking)|remove|delete)\s+(?:the\s+)?(?:topic\s+)?(?:watch(?:er)?\s+)?(?:for|on|about|named|called)?\s*(.+)$/i.exec(text);
+  const removeWatchMatch = /^(?:stop\s+(?:monitoring|watching|tracking)|remove|delete)\s+(?:(?:the|my)\s+)?(?:topic\s+)?(?:watch(?:er)?\s+)?(?:(?:for|on|about|named|called|(?:with\s+)?id)\s+)?(.+)$/i.exec(text);
   if (removeWatchMatch && /\b(monitor|watch|watching|tracking|tracker)\b/.test(lower)) {
-    const watchName = removeWatchMatch[1]!.replace(/[?.!]+$/g, "").trim().slice(0, 80);
+    const watchName = removeWatchMatch[1]!
+      .replace(/[?.!]+$/g, "")
+      .replace(/\s+(?:topic\s+)?watch(?:er)?$/i, "")
+      .trim()
+      .slice(0, 80);
     return buildIntent("REMOVE_TOPIC_WATCH", {
       confidence: 0.9,
       watchName: watchName || null,
@@ -762,8 +1492,9 @@ export function resolveIntentDeterministic(
 
   // 7. Documents (delete / search)
   if (/\b(delete|remove)\b/.test(lower) && /\b(documents?|files?|pdf|docx|proposal|cv|upload)\b/.test(lower)) {
-    const documentId = uuidMatch?.[0] ?? null;
-    const isAmbiguous = !documentId;
+    const documentIds = extractAllUuids(text);
+    const documentId = documentIds.length === 1 ? documentIds[0]! : null;
+    const isAmbiguous = documentIds.length !== 1;
     return buildIntent("DELETE_DOCUMENT", {
       confidence: documentId ? 0.95 : 0.85,
       documentReference: {
@@ -772,30 +1503,85 @@ export function resolveIntentDeterministic(
         refersToPrevious: /\b(that|this|last|uploaded)\s+(?:document|file)\b/.test(lower),
       },
       needsClarification: isAmbiguous,
-      clarificationQuestion: isAmbiguous
-        ? "Which exact document should I delete? Please provide the document ID (or search first with /docsearch)."
-        : null,
+      clarificationQuestion: documentIds.length > 1
+        ? "I found multiple document IDs in that request. Please provide only the single exact document ID you want to delete."
+        : isAmbiguous
+          ? "Which exact document should I delete? Please provide the document ID (or search first with /docsearch)."
+          : null,
       recommendedPlaybookId: "document-intelligence",
-      reason: "Deterministic document delete request",
+      reason: documentIds.length > 1
+        ? "Multiple distinct document IDs in delete request; requires single exact target"
+        : "Deterministic document delete request",
     });
   }
 
-  if (/\b(documents?|files?|pdf|docx|proposal|uploaded)\b/.test(lower) && /\b(find|search|locate|look|check|show|where|containing|about|mention)\b/.test(lower)) {
-    const query = extractDocumentSearchQuery(text) ?? cleanTopicPhrase(text);
-    const usable = Boolean(query && query.length >= 2);
+  const hasDocFollowUpContext = Boolean(
+    context.hasRecentDocument ||
+    context.repliedEntityType === "document_results" ||
+    context.lastIntent === "SEARCH_DOCUMENTS"
+  );
+  const explicitDocRequest =
+    /\b(documents?|files?|pdf|docx|proposal|uploaded)\b/.test(lower) &&
+    /\b(find|search|locate|look|check|show|where|containing|about|mention|summari[sz]e|explain|read|open|tell|say|details?|section|part|only|first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)\b/.test(
+      lower
+    );
+  const contextualDocFollowUp =
+    hasDocFollowUpContext &&
+    !/\b(?:story|article|news|brief|reminder|watch)\b/i.test(lower) &&
+    (/\b(?:section|chapter|part)\b/i.test(lower) ||
+      /\b(?:what\s+(?:does|did)\s+(?:it|that|this)\s+say|tell\s+me\s+more\s+about\s+(?:it|that|this)|summari[sz]e\s+(?:it|that|this|only)|actually[,\s]+(?:only|just|summari[sz]e))\b/i.test(
+        lower
+      ) ||
+      (context.repliedEntityType === "document_results" &&
+        (/\b(?:first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|that\s+one|this\s+one)\b/i.test(lower) ||
+          /^(?:no\.?\s*)?#?\d{1,2}[?.!]*$/i.test(text))));
+
+  if (explicitDocRequest || contextualDocFollowUp) {
+    const query = extractDocumentSearchQuery(text);
+    const sectionQuery = extractDocumentSectionQuery(text);
+    const docPosition =
+      /\b(?:documents?|docs?|files?|pdfs?|one|option|item|number|#)\b/i.test(lower) ||
+      context.repliedEntityType === "document_results" ||
+      /\b(?:first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)\b/i.test(lower)
+        ? extractDocumentPosition(text)
+        : null;
+    const refersToPrevious = Boolean(
+      /\b(?:document\s+i\s+uploaded|last\s+document|that\s+document|this\s+document|same\s+document|the\s+pdf\s+i\s+uploaded|that\s+pdf|that\s+file|this\s+file|that\s+one|this\s+one)\b/.test(
+        lower
+      ) ||
+        (hasDocFollowUpContext && (Boolean(sectionQuery) || Boolean(docPosition) || /\b(?:it|that|this|only)\b/.test(lower)))
+    );
+    const fallbackPhrase =
+      !refersToPrevious && !sectionQuery && !docPosition ? cleanTopicPhrase(text) : null;
+    const effectiveQuery =
+      query ??
+      (fallbackPhrase &&
+      fallbackPhrase.length >= 2 &&
+      !/^(?:documents?|files?|pdfs?|docx|my\s+documents?)$/i.test(fallbackPhrase)
+        ? fallbackPhrase
+        : null);
+    const usable = Boolean(
+      uuidMatch?.[0] ||
+        (effectiveQuery && effectiveQuery.length >= 2) ||
+        sectionQuery ||
+        docPosition !== null ||
+        refersToPrevious
+    );
     return buildIntent("SEARCH_DOCUMENTS", {
       confidence: usable ? 0.92 : 0.72,
       documentReference: {
         documentId: uuidMatch?.[0] ?? null,
-        query: usable ? query : null,
-        refersToPrevious: /\b(document\s+i\s+uploaded|last\s+document|that\s+document)\b/.test(lower),
+        query: effectiveQuery,
+        position: docPosition,
+        sectionQuery,
+        refersToPrevious,
       },
       needsClarification: !usable,
       clarificationQuestion: usable
         ? null
         : "What word or phrase should I search for in your stored documents?",
       recommendedPlaybookId: "document-intelligence",
-      reason: "Deterministic document search request",
+      reason: "Deterministic document search / follow-up request",
     });
   }
 

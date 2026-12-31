@@ -1,6 +1,6 @@
 import type { Bot } from "grammy";
-import { eq } from "drizzle-orm";
-import { config } from "../config.js";
+import { and, eq, lte, or } from "drizzle-orm";
+import { config, isDatabaseConfigured } from "../config.js";
 import { db } from "../db/client.js";
 import { scheduledDeliveries, telegramMessageEntityLinks, telegramMessages } from "../db/schema.js";
 import { buildAndSendWeeklyDigest, sendTrackedEmail } from "../email/email-service.js";
@@ -42,6 +42,8 @@ function localDateKey(date: Date, timeZone: string): string {
   return `${values.year}-${values.month}-${values.day}`;
 }
 
+const DEFAULT_DELIVERY_LEASE_MS = 5 * 60 * 1000;
+
 async function reserveDelivery(jobId: string, channel: string, idempotencyKey: string) {
   const inserted = await db
     .insert(scheduledDeliveries)
@@ -49,6 +51,65 @@ async function reserveDelivery(jobId: string, channel: string, idempotencyKey: s
     .onConflictDoNothing({ target: scheduledDeliveries.idempotencyKey })
     .returning({ id: scheduledDeliveries.id });
   return inserted[0]?.id ?? null;
+}
+
+export async function reserveOrReclaimDelivery(
+  jobId: string,
+  channel: string,
+  idempotencyKey: string,
+  now: Date = new Date(),
+  staleSendingMs: number = DEFAULT_DELIVERY_LEASE_MS
+): Promise<{ id: string | null; alreadyDelivered: boolean }> {
+  const inserted = await db
+    .insert(scheduledDeliveries)
+    .values({ jobId, channel, idempotencyKey, status: "sending", startedAt: now })
+    .onConflictDoNothing({ target: scheduledDeliveries.idempotencyKey })
+    .returning({ id: scheduledDeliveries.id });
+  if (inserted[0]?.id) {
+    return { id: inserted[0].id, alreadyDelivered: false };
+  }
+
+  const existingRows = await db
+    .select({
+      id: scheduledDeliveries.id,
+      status: scheduledDeliveries.status,
+      startedAt: scheduledDeliveries.startedAt,
+    })
+    .from(scheduledDeliveries)
+    .where(eq(scheduledDeliveries.idempotencyKey, idempotencyKey))
+    .limit(1);
+
+  const existing = existingRows[0];
+  if (!existing) return { id: null, alreadyDelivered: false };
+  if (existing.status === "delivered") return { id: null, alreadyDelivered: true };
+
+  const staleThreshold = new Date(now.getTime() - staleSendingMs);
+  const reclaimed = await db
+    .update(scheduledDeliveries)
+    .set({
+      jobId,
+      status: "sending",
+      startedAt: now,
+      lastError: null,
+    })
+    .where(
+      and(
+        eq(scheduledDeliveries.id, existing.id),
+        or(
+          eq(scheduledDeliveries.status, "unknown"),
+          and(
+            eq(scheduledDeliveries.status, "sending"),
+            lte(scheduledDeliveries.startedAt, staleThreshold)
+          )
+        )
+      )
+    )
+    .returning({ id: scheduledDeliveries.id });
+
+  if (reclaimed[0]?.id) {
+    return { id: reclaimed[0].id, alreadyDelivered: false };
+  }
+  return { id: null, alreadyDelivered: false };
 }
 
 async function completeDelivery(id: string, status: "delivered" | "unknown", error?: string) {
@@ -175,9 +236,15 @@ export function createJobHandlers(bot: Bot): Record<string, JobHandler> {
   return {
     async collect_news(job) {
       const results = await checkDueSources();
-      const failures = results.filter((result) => result.outcome === "failed").length;
+      const failedResults = results.filter((result) => result.outcome === "failed");
+      const failures = failedResults.length;
       const failureSummary = failures > 0 ? ` (${failures} failed)` : "";
       console.info(`[scheduler] checked ${results.length} due feeds${failureSummary}`);
+      if (failedResults.length > 0) {
+        console.warn(
+          `[scheduler] failed feeds: ${failedResults.map((r) => `${r.source} (${r.note})`).join("; ")}`
+        );
+      }
       await queueTopicWatcherMatches();
       const matches = await claimTopicWatcherMatches(20);
       for (const match of matches) {
@@ -326,91 +393,7 @@ export function createJobHandlers(bot: Bot): Record<string, JobHandler> {
       }
     },
     async deliver_reminders(job) {
-      const due = await claimDueReminders(20);
-      for (const reminder of due) {
-        const dueKey = reminder.dueAt.toISOString();
-        const prefix = reminder.urgency === "urgent" ? "Urgent Reminder" : "Reminder";
-        const text = [
-          `**⏰ ${prefix}**`,
-          "",
-          `**${reminder.title}**`,
-          `Due: ${formatReminderLocalTime(reminder.dueAt, reminder.timeZone)} (${reminder.timeZone})`,
-          reminder.recurrence !== "none" ? `Repeats: ${reminder.recurrence}` : null,
-          reminder.notes ? `Notes: ${reminder.notes}` : null,
-        ]
-          .filter(Boolean)
-          .join("\n");
-
-        let deliveredAny = false;
-        let lastError: string | null = null;
-
-        if (reminder.notifyVia === "telegram" || reminder.notifyVia === "both") {
-          const tgKey = `reminder:${reminder.id}:${dueKey}:telegram`;
-          const deliveryId = await reserveDelivery(job.id, "telegram", tgKey);
-          if (deliveryId) {
-            try {
-              const sent = await bot.api.sendMessage(
-                reminder.chatId || config.TELEGRAM_OWNER_CHAT_ID1,
-                toTelegramHtml(text),
-                { parse_mode: "HTML" }
-              );
-              await db
-                .insert(telegramMessages)
-                .values({
-                  direction: "out",
-                  chatId: sent.chat.id,
-                  messageId: sent.message_id,
-                  text,
-                })
-                .onConflictDoNothing();
-              await completeDelivery(deliveryId, "delivered");
-              deliveredAny = true;
-            } catch (error) {
-              lastError = safeOperationalError(error);
-              await completeDelivery(deliveryId, "unknown", lastError);
-            }
-          }
-        }
-
-        if (
-          (reminder.notifyVia === "email" || reminder.notifyVia === "both") &&
-          config.RESEND_API_KEY &&
-          config.RESEND_FROM &&
-          config.RESEND_TO
-        ) {
-          const emailKey = `reminder:${reminder.id}:${dueKey}:email`;
-          const deliveryId = await reserveDelivery(job.id, "email", emailKey);
-          if (deliveryId) {
-            const mail = renderUrgentAlertEmail({
-              title: reminder.title,
-              message: reminder.notes ?? `Reminder scheduled for ${formatReminderLocalTime(reminder.dueAt, reminder.timeZone)} (${reminder.timeZone}).`,
-              dueAtIso: reminder.dueAt.toISOString(),
-            });
-            const outcome = await sendTrackedEmail({
-              category: "urgent_alert",
-              subject: mail.subject,
-              text: mail.text,
-              html: mail.html,
-              idempotencyKey: emailKey,
-              metadata: { reminderId: reminder.id },
-            });
-            if (outcome.status === "accepted" || outcome.status === "delivered") {
-              await completeDelivery(deliveryId, "delivered");
-              deliveredAny = true;
-            } else if (outcome.status === "skipped") {
-              await completeDelivery(deliveryId, "delivered", outcome.error ?? undefined);
-            } else {
-              lastError = outcome.error ?? "email reminder failed";
-              await completeDelivery(deliveryId, "unknown", lastError);
-            }
-          }
-        }
-
-        await finalizeReminderDelivery(reminder, {
-          ok: deliveredAny,
-          error: deliveredAny ? null : lastError ?? "Delivery skipped or deduplicated",
-        });
-      }
+      await runDeliverRemindersJob({ bot, jobId: job.id });
     },
     async run_retention_cleanup() {
       const summary = await runRetentionSweep();
@@ -420,4 +403,176 @@ export function createJobHandlers(bot: Bot): Record<string, JobHandler> {
       );
     },
   };
+}
+
+const inMemoryDeliveries = new Map<string, { id: string; status: "sending" | "delivered" | "unknown"; startedAt: Date; error?: string }>();
+
+export function clearInMemoryDeliveriesForTest(): void {
+  inMemoryDeliveries.clear();
+}
+
+export async function runDeliverRemindersJob(options: {
+  bot: Pick<Bot, "api">;
+  jobId: string;
+  now?: Date;
+  limit?: number;
+  retryDelayMs?: number;
+  emailConfigured?: boolean;
+  sendEmailOverride?: typeof sendTrackedEmail;
+}): Promise<Array<{ reminderId: string; ok: boolean; error: string | null }>> {
+  const now = options.now ?? new Date();
+  const due = await claimDueReminders(options.limit ?? 20, now);
+  const results: Array<{ reminderId: string; ok: boolean; error: string | null }> = [];
+  const emailSender = options.sendEmailOverride ?? sendTrackedEmail;
+  const emailConfigured =
+    options.emailConfigured ??
+    Boolean(options.sendEmailOverride || (config.RESEND_API_KEY && config.RESEND_FROM && config.RESEND_TO));
+
+  const reserveChannel = async (
+    channel: "telegram" | "email",
+    key: string
+  ): Promise<{ id: string | null; alreadyDelivered: boolean }> => {
+    if (isDatabaseConfigured) {
+      return reserveOrReclaimDelivery(options.jobId, channel, key, now);
+    }
+    const existing = inMemoryDeliveries.get(key);
+    if (!existing) {
+      const id = `${channel}:${key}`;
+      inMemoryDeliveries.set(key, { id, status: "sending", startedAt: now });
+      return { id, alreadyDelivered: false };
+    }
+    if (existing.status === "delivered") {
+      return { id: null, alreadyDelivered: true };
+    }
+    if (
+      existing.status === "unknown" ||
+      (existing.status === "sending" && now.getTime() - existing.startedAt.getTime() >= DEFAULT_DELIVERY_LEASE_MS)
+    ) {
+      inMemoryDeliveries.set(key, { id: existing.id, status: "sending", startedAt: now });
+      return { id: existing.id, alreadyDelivered: false };
+    }
+    return { id: null, alreadyDelivered: false };
+  };
+
+  const finishChannel = async (key: string, id: string, status: "delivered" | "unknown", error?: string) => {
+    if (isDatabaseConfigured) {
+      await completeDelivery(id, status, error);
+      return;
+    }
+    const existing = inMemoryDeliveries.get(key);
+    if (existing) {
+      inMemoryDeliveries.set(key, { ...existing, status, error });
+    }
+  };
+
+  for (const reminder of due) {
+    const dueKey = reminder.dueAt.toISOString();
+    const prefix = reminder.urgency === "urgent" ? "Urgent Reminder" : "Reminder";
+    const text = [
+      `**⏰ ${prefix}**`,
+      "",
+      `**${reminder.title}**`,
+      `Due: ${formatReminderLocalTime(reminder.dueAt, reminder.timeZone)} (${reminder.timeZone})`,
+      reminder.recurrence !== "none" ? `Repeats: ${reminder.recurrence}` : null,
+      reminder.notes ? `Notes: ${reminder.notes}` : null,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const wantsTelegram = reminder.notifyVia === "telegram" || reminder.notifyVia === "both";
+    const wantsEmail = reminder.notifyVia === "email" || reminder.notifyVia === "both";
+
+    let tgDelivered = !wantsTelegram;
+    let emailDelivered = !wantsEmail || (reminder.notifyVia === "both" && !emailConfigured);
+    let lastError: string | null = null;
+
+    if (wantsTelegram) {
+      const tgKey = `reminder:${reminder.id}:${dueKey}:telegram`;
+      const reservation = await reserveChannel("telegram", tgKey);
+      if (reservation.alreadyDelivered) {
+        tgDelivered = true;
+      } else if (reservation.id) {
+        try {
+          const sent = await options.bot.api.sendMessage(
+            reminder.chatId || config.TELEGRAM_OWNER_CHAT_ID1,
+            toTelegramHtml(text),
+            { parse_mode: "HTML" }
+          );
+          if (isDatabaseConfigured) {
+            await db
+              .insert(telegramMessages)
+              .values({
+                direction: "out",
+                chatId: sent.chat.id,
+                messageId: sent.message_id,
+                text,
+              })
+              .onConflictDoNothing();
+          }
+          await finishChannel(tgKey, reservation.id, "delivered");
+          tgDelivered = true;
+        } catch (error) {
+          lastError = safeOperationalError(error);
+          await finishChannel(tgKey, reservation.id, "unknown", lastError);
+        }
+      }
+    }
+
+    if (wantsEmail) {
+      if (!emailConfigured) {
+        if (reminder.notifyVia === "email") {
+          emailDelivered = false;
+          lastError = lastError ?? "Email reminder channel is not configured";
+        }
+      } else {
+        const emailKey = `reminder:${reminder.id}:${dueKey}:email`;
+        const reservation = await reserveChannel("email", emailKey);
+        if (reservation.alreadyDelivered) {
+          emailDelivered = true;
+        } else if (reservation.id) {
+          const mail = renderUrgentAlertEmail({
+            title: reminder.title,
+            message:
+              reminder.notes ??
+              `Reminder scheduled for ${formatReminderLocalTime(reminder.dueAt, reminder.timeZone)} (${reminder.timeZone}).`,
+            dueAtIso: reminder.dueAt.toISOString(),
+          });
+          try {
+            const outcome = await emailSender({
+              category: "urgent_alert",
+              subject: mail.subject,
+              text: mail.text,
+              html: mail.html,
+              idempotencyKey: emailKey,
+              metadata: { reminderId: reminder.id },
+            });
+            if (outcome.status === "accepted" || outcome.status === "delivered") {
+              await finishChannel(emailKey, reservation.id, "delivered");
+              emailDelivered = true;
+            } else if (outcome.status === "skipped") {
+              await finishChannel(emailKey, reservation.id, "delivered", outcome.error ?? undefined);
+              emailDelivered = true;
+            } else {
+              lastError = outcome.error ?? "email reminder failed";
+              await finishChannel(emailKey, reservation.id, "unknown", lastError);
+            }
+          } catch (error) {
+            lastError = safeOperationalError(error);
+            await finishChannel(emailKey, reservation.id, "unknown", lastError);
+          }
+        }
+      }
+    }
+
+    const ok = tgDelivered && emailDelivered;
+    const errorMsg = ok ? null : lastError ?? "Delivery incomplete or waiting on active lease";
+    await finalizeReminderDelivery(reminder, {
+      ok,
+      error: errorMsg,
+      now,
+      retryDelayMs: options.retryDelayMs,
+    });
+    results.push({ reminderId: reminder.id, ok, error: errorMsg });
+  }
+  return results;
 }

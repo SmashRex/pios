@@ -7,10 +7,10 @@ import type {
   SaveMessageContextInput,
 } from "../src/intelligence/interaction/context-resolver.js";
 
-process.env.NODE_ENV = "test";
-process.env.PIOS_DISABLE_DB_PERSISTENCE = "true";
-process.env.DATABASE_URL = "";
-process.env.GEMINI_API_KEY1 = "";
+import { installNoExternalFetchTrap, isolateOfflineTestEnv } from "./offline-test-env.js";
+
+isolateOfflineTestEnv();
+const fetchTrap = installNoExternalFetchTrap("test-conversational-context");
 process.env.TELEGRAM_BOT_TOKEN = "123456:TEST_TOKEN";
 process.env.TELEGRAM_OWNER_CHAT_ID1 = "4242";
 
@@ -1168,4 +1168,6 @@ await test("Remediation 9: HTML entities render as clean Unicode without comprom
   );
 });
 
-console.log(`\n${passed} conversational-context tests passed`);
+assert.equal(fetchTrap.getAttemptCount(), 0, "Expected 0 outbound fetch attempts");
+fetchTrap.restore();
+console.log(`\n${passed} conversational-context tests passed (0 outbound HTTP requests)`);
