@@ -1,5 +1,4 @@
 import { config, isDatabaseConfigured, isTelegramConfigured } from "./config.js";
-import { redactSensitiveText } from "./security/redact-error.js";
 import { buildServer } from "./server.js";
 import { buildBot } from "./telegram/bot.js";
 import { run } from "@grammyjs/runner";
@@ -35,7 +34,7 @@ if (isDatabaseConfigured) {
     databaseReady = true;
   } catch (err) {
     app.log.warn(
-      { err: redactSensitiveText(err) },
+      { err: (err as Error).message },
       "Database unavailable during startup — continuing without recurring scheduler"
     );
   }
@@ -83,7 +82,7 @@ if (config.TELEGRAM_MODE === "polling") {
         );
       } else {
       app.log.warn(
-        { err: redactSensitiveText(err) },
+        { err: (err as Error).message },
         "Telegram polling could not start — continuing with HTTP server only"
       );
       }

@@ -3,7 +3,6 @@ import { BRIEF_CATEGORIES, type BriefCategory } from "../brief/brief-categories.
 import { INTENT_IDS, resolvedIntentSchema, type ResolvedIntent } from "../intelligence/interaction/intent-contract.js";
 import { askAiForValidJson } from "./ask-ai-for-valid-json.js";
 import { loadPrompt } from "./load-prompt.js";
-import { redactSensitiveText } from "../security/redact-error.js";
 import {
   analyzeOperationalSafety,
   countDistinctDestructiveActionFamilies,
@@ -348,7 +347,7 @@ export async function interpretLanguageUnderstanding(params: {
   } catch (error) {
     console.warn(
       "[language-understanding] AI interpretation unavailable:",
-      error instanceof Error ? redactSensitiveText(error, { maxLength: 300 }) : "unknown provider error"
+      error instanceof Error ? error.message.slice(0, 300) : "unknown provider error"
     );
     return null;
   }

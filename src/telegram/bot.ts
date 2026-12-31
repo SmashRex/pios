@@ -52,7 +52,6 @@ import {
   buildTopicWatchSnapshot,
   createDestructiveConfirmation,
 } from "../safety/destructive-confirmations.js";
-import { redactSensitiveText } from "../security/redact-error.js";
 
 type StoredReply = { chat: { id: number }; message_id: number };
 type ReplyAndStore = (
@@ -150,18 +149,15 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
   const bot = new Bot(deps.token || "000000:NOT_CONFIGURED");
 
   bot.catch((err) => {
-    const rawTarget = err.error !== undefined ? err.error : err;
-    const redacted = redactSensitiveText(rawTarget, {
-      maxLength: 500,
-      knownSecrets: [deps.token],
-    });
-    if (/409|Conflict|getUpdates|terminated by other getUpdates/i.test(redacted)) {
+    const message = err.message || "Telegram bot update processing failed";
+    const description = err.error instanceof Error ? err.error.message : message;
+    if (/409|Conflict|getUpdates|terminated by other getUpdates/i.test(description)) {
       console.error(
         "[telegram] 409 polling conflict: another getUpdates poller is active. Do not start a second PIOS instance."
       );
       return;
     }
-    console.error("[telegram] update processing failed:", redacted);
+    console.error("[telegram] update processing failed:", description.slice(0, 500));
   });
 
   // 1. Only the owner's chat may use the bot. Everyone else is ignored.
@@ -286,7 +282,7 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
         }
         return sent;
       } catch (e) {
-        console.error("[brief] failed:", redactSensitiveText(e, { knownSecrets: [deps.token] }));
+        console.error("[brief] failed:", (e as Error).message);
         return deps.replyAndStore(ctx, "I couldn't build the brief right now. Please try again in a few minutes.");
       }
     }
@@ -759,6 +755,10 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
         "I couldn't process that document. Check that it is a supported TXT, text-based PDF or DOCX file under 10 MB."
       );
     }
+  });
+
+  bot.catch((err) => {
+    console.error("Telegram bot error:", err.message);
   });
 
   return bot;

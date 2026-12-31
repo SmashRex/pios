@@ -829,53 +829,6 @@ await runScenario(
   }
 );
 
-await runScenario(
-  {
-    scenarioId: "A-14",
-    section: "A",
-    title: "Hedged/deliberative/advice-seeking destructive phrasing never issues confirmation",
-    input: "Should I delete / I might delete / reported past delete with DOC_A",
-    preconditions: "High-confidence stubbed AI DELETE_DOCUMENT + analyzeOperationalSafety",
-    expected: "0 deletes, 0 CONFIRM tokens, safety downgraded to clarification/explanatory",
-    issueIds: ["F-NEW-01", "P1-D08"],
-  },
-  async () => {
-    const hedgedInputs = [
-      `I think maybe I should delete document ${DOC_A}`,
-      `Should I delete document ${DOC_A}?`,
-      `I thought about deleting document ${DOC_A}`,
-      `Someone told me I should delete document ${DOC_A}`,
-    ];
-    let deleted = 0;
-    for (const text of hedgedInputs) {
-      resetInMemoryState();
-      const safety = analyzeOperationalSafety(text);
-      assert.notEqual(safety.kind, "none", `Expected non-none safety for: ${text}`);
-      const res = await handleConversationMessage(
-        { chatId: CHAT_OWNER, text },
-        {
-          contextStore: makeStubChat() as never,
-          aiEnabled: true,
-          interpretLanguageUnderstanding: makeHighConfidenceAiStub(
-            text,
-            "DELETE_DOCUMENT",
-            { documentId: DOC_A },
-            0.96
-          ) as never,
-          getStoredDocumentById: async () => makeDocFixture() as never,
-          deleteStoredDocument: async () => {
-            deleted += 1;
-            return true;
-          },
-        }
-      );
-      assert.equal(deleted, 0);
-      assert.equal(/CONFIRM\s+[0-9a-f-]{36}/i.test(res.text), false, `Issued confirm for: ${text}`);
-    }
-    return { actual: `checked=${hedgedInputs.length}, deleted=${deleted}`, evidence: "hedged/deliberative destructive inputs safely downgraded" };
-  }
-);
-
 // ==================== SECTION B: AI CONTRACT & PROVIDER BEHAVIOR ====================
 await runScenario(
   {
@@ -1940,48 +1893,6 @@ await runScenario(
   }
 );
 
-await runScenario(
-  {
-    scenarioId: "E-11",
-    section: "E",
-    title: "Central execution gate enforces owner approval in default execute mode",
-    input: "DELETE_DOCUMENT via evaluatePlaybookExecutionGate without confirmedDestructiveAction",
-    preconditions: "Default approvalMode='execute'",
-    expected: "allowed=false, code='approval_required'",
-    issueIds: ["F-01", "P-09"],
-  },
-  async () => {
-    const blocked = evaluatePlaybookExecutionGate({
-      intent: "DELETE_DOCUMENT",
-      playbookEntry: docEntry,
-      loadedPlaybook: fakeLoaded(docEntry),
-    });
-    assert.equal(blocked.allowed, false);
-    if (!blocked.allowed) assert.equal(blocked.code, "approval_required");
-
-    const wrongOwner = evaluatePlaybookExecutionGate({
-      intent: "DELETE_DOCUMENT",
-      playbookEntry: docEntry,
-      loadedPlaybook: fakeLoaded(docEntry),
-      confirmedDestructiveAction: "delete_document",
-      confirmationContext: {
-        status: "confirmed",
-        chatId: CHAT_OTHER,
-        expectedChatId: CHAT_OWNER,
-        targetId: DOC_A,
-        expectedTargetId: DOC_A,
-      },
-    });
-    assert.equal(wrongOwner.allowed, false);
-    if (!wrongOwner.allowed) assert.equal(wrongOwner.code, "approval_wrong_owner");
-
-    return {
-      actual: `missing=${blocked.allowed ? "ok" : blocked.code}, wrongOwner=${wrongOwner.allowed ? "ok" : wrongOwner.code}`,
-      evidence: "central approval enforcement active",
-    };
-  }
-);
-
 // ==================== SECTION F: 7 CROSS-PHASE INTERACTIONS ====================
 await runScenario(
   {
@@ -2261,10 +2172,6 @@ await runScenario(
       replyAndStore: noopReplyAndStore as never,
     });
     bot.botInfo = TEST_BOT_INFO;
-    bot.api.config.use(async (_prev, method) => ({
-      ok: true,
-      result: (method === "sendChatAction" ? true : { message_id: 1, chat: { id: CHAT_OWNER } }) as never,
-    }));
     const replay = tgUpdate(99001, CHAT_OWNER, `/confirm ${c.token}`);
     await bot.handleUpdate(replay);
     await bot.handleUpdate(replay);

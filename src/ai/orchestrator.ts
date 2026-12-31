@@ -1,5 +1,4 @@
 import { config } from "../config.js";
-import { redactSensitiveText } from "../security/redact-error.js";
 import {
   ModelAuthError,
   ModelQuotaExhaustedError,
@@ -116,7 +115,7 @@ async function readUsageSafely() {
     } catch (e) {
       const cause = (e as { cause?: { code?: string; message?: string } }).cause;
       console.warn(
-        `[db] usage lookup failed (attempt ${attempt}): ${cause?.code ?? ""} ${redactSensitiveText(cause?.message ?? e)}`
+        `[db] usage lookup failed (attempt ${attempt}): ${cause?.code ?? ""} ${cause?.message ?? (e as Error).message}`
       );
     }
   }
@@ -207,7 +206,7 @@ export async function orchestrateAiRequest(
         });
         transientCooldownUntil.delete(model.id);
         await recordModelRequest(model.id).catch((e) =>
-          console.error("could not record request count:", redactSensitiveText(e))
+          console.error("could not record request count:", e.message)
         );
         const latencyMs = Math.max(0, nowFn() - started);
         const actualModelId = reply.actualModelId ?? model.id;
@@ -237,14 +236,14 @@ export async function orchestrateAiRequest(
         };
       } catch (err) {
         if (err instanceof ModelRateLimitedError || err instanceof ModelUnavailableError) {
-          const message = redactSensitiveText(err);
+          const message = (err as Error).message;
           console.warn(`[ai] ${model.id} failed: ${message}`);
           const isShortHiccup = err instanceof ModelUnavailableError && err.temporary;
           if (isShortHiccup) {
             transientCooldownUntil.set(model.id, nowFn() + TRANSIENT_COOLDOWN_MS);
           } else {
             await markModelRateLimited(model.id).catch((e) =>
-              console.error("could not save cooldown:", redactSensitiveText(e))
+              console.error("could not save cooldown:", e.message)
             );
           }
           attempts.push({
@@ -607,7 +606,7 @@ export async function orchestrateAiRequest(
         }
 
         await recordModelRequest(model.id).catch((e) =>
-          console.error("could not record request count:", redactSensitiveText(e))
+          console.error("could not record request count:", e.message)
         );
 
         const trace: AiAttemptTrace = {
@@ -676,7 +675,7 @@ export async function orchestrateAiRequest(
         };
       } catch (err) {
         const latencyMs = Math.max(0, nowFn() - started);
-        const message = err instanceof Error ? redactSensitiveText(err, { maxLength: 300 }) : "unknown AI error";
+        const message = err instanceof Error ? err.message : "unknown AI error";
         let status: AiAttemptStatus = "unavailable";
         let failureCategory: AiFailureCategory = "provider_failure";
         let retryAfterMs: number | null = null;

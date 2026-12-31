@@ -5,7 +5,6 @@ import { updatePlaybookDeliveryStatus } from "../intelligence/playbooks/executor
 import { findWhatAReplyRefersTo } from "./find-what-a-reply-refers-to.js";
 import { linkMessageToEntity } from "./message-entity-links.js";
 import { replyAndStore, TelegramDeliveryError } from "./store.js";
-import { redactSensitiveText } from "../security/redact-error.js";
 
 export type HandleTextMessageDeps = {
   findWhatAReplyRefersTo: typeof findWhatAReplyRefersTo;
@@ -70,8 +69,8 @@ export async function handleTextMessage(
   } catch (err) {
     const isDeliveryFailure = err instanceof TelegramDeliveryError;
     const errorMsg = isDeliveryFailure
-      ? `Telegram delivery failed: ${redactSensitiveText(err)}`
-      : `Outgoing persistence or Telegram delivery failed: ${err instanceof Error ? redactSensitiveText(err) : "unknown error"}`;
+      ? `Telegram delivery failed: ${err.message}`
+      : `Outgoing persistence or Telegram delivery failed: ${err instanceof Error ? err.message : "unknown error"}`;
     if (result.execution?.id) {
       await deps.updatePlaybookDeliveryStatus(result.execution.id, {
         deliveryStatus: "failed",
@@ -97,7 +96,7 @@ export async function handleTextMessage(
           entityType: "brief",
           entityId: result.linkBriefId,
         })
-        .catch((err) => console.warn("[orchestrator] could not link brief message:", redactSensitiveText(err)));
+        .catch((err) => console.warn("[orchestrator] could not link brief message:", (err as Error).message));
     }
 
     if (result.outboundContext && deps.contextStore.saveMessageContext) {
@@ -111,7 +110,7 @@ export async function handleTextMessage(
           briefId: result.outboundContext.briefId,
           items: result.outboundContext.items,
         })
-        .catch((err) => console.warn("[orchestrator] could not persist message context:", redactSensitiveText(err)));
+        .catch((err) => console.warn("[orchestrator] could not persist message context:", (err as Error).message));
     }
 
     if (

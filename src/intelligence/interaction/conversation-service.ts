@@ -6,7 +6,6 @@ import { getBrief } from "../../brief/get-brief.js";
 import type { BriefItemDetails } from "../../brief/load-brief-items.js";
 import { saveBrief } from "../../brief/save-and-reuse-briefs.js";
 import { config, isAnyAiConfigured, isDatabaseConfigured, isGeminiConfigured } from "../../config.js";
-import { redactDiagnosticError, redactSensitiveText } from "../../security/redact-error.js";
 import { describeNow } from "../../current-date-and-time.js";
 import {
   deleteStoredDocument,
@@ -566,11 +565,6 @@ export async function handleConversationMessage(
   let intent: ResolvedIntent | null = null;
   let confirmedDestructiveAction: DestructiveAction | null = null;
   let confirmedTargetSnapshot: Record<string, unknown> = {};
-  let confirmedRecord: Awaited<ReturnType<typeof peekDestructiveConfirmationByToken>> extends infer R
-    ? R extends { status: "confirmed"; confirmation: infer C }
-      ? C | null
-      : never
-    : null = null;
   const operationalSafety = analyzeOperationalSafety(originalText);
   const scopedExcludedReminderPositions =
     operationalSafety.kind === "scoped_exclusion"
@@ -762,7 +756,6 @@ export async function handleConversationMessage(
       }
       confirmedDestructiveAction = record.action;
       confirmedTargetSnapshot = record.targetSnapshot;
-      confirmedRecord = record;
       intent = parsedConfirmationIntent.data;
     } else {
       const reply = confirmation.status === "expired"
@@ -1322,6 +1315,17 @@ export async function handleConversationMessage(
   let aiInterpretation: Awaited<ReturnType<typeof interpretLanguageUnderstanding>> = null;
   let aiInterpretationAttempted = false;
   let aiInterpretationFailed = false;
+  const redactDiagnosticError = (error: unknown): string => {
+    const name = error instanceof Error && error.name ? error.name : "Error";
+    const rawMsg = error instanceof Error ? error.message : String(error ?? "unknown error");
+    const redacted = rawMsg
+      .replace(/postgres(?:ql)?:\/\/\S+/gi, "[redacted-db-url]")
+      .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, "Bearer [redacted]")
+      .replace(/\b(?:sk-[A-Za-z0-9_\-]{10,}|AIza[0-9A-Za-z_\-]{10,}|re_[A-Za-z0-9_]{10,})\b/g, "[redacted-key]")
+      .replace(/\b\d{6,}:[A-Za-z0-9_\-]{20,}\b/g, "[redacted-bot-token]")
+      .slice(0, 200);
+    return `${name}: ${redacted}`;
+  };
   const aiAvailable = deps.aiEnabled ?? (isAnyAiConfigured || isGeminiConfigured);
   if (!intent && aiAvailable) {
     aiInterpretationAttempted = true;
@@ -1675,7 +1679,7 @@ export async function handleConversationMessage(
       ...(deps.playbookRegistry ? { registry: deps.playbookRegistry } : {}),
     });
   } catch (err) {
-    loadError = redactSensitiveText(err);
+    loadError = (err as Error).message;
     console.warn(`[playbooks] failed to load "${playbookEntry.id}":`, loadError);
   }
 
@@ -1693,24 +1697,6 @@ export async function handleConversationMessage(
     playbookEntry,
     loadedPlaybook,
     confirmedDestructiveAction,
-    approvalMode: !destructiveAction || confirmedDestructiveAction ? "execute" : "prepare_confirmation",
-    confirmationContext: confirmedRecord
-      ? {
-          status: "confirmed",
-          chatId: confirmedRecord.chatId,
-          expectedChatId: input.chatId,
-          targetId: confirmedRecord.targetId,
-          expectedTargetId:
-            intent.intent === "DELETE_DOCUMENT"
-              ? intent.documentReference?.documentId ?? null
-              : intent.intent === "CANCEL_REMINDER"
-                ? intent.reminderReference?.reminderId ?? null
-                : intent.watchName ?? null,
-          targetSnapshot: confirmedRecord.targetSnapshot,
-          expiresAt: confirmedRecord.expiresAt,
-          now,
-        }
-      : undefined,
     capabilityManifest: deps.capabilityManifest ?? RUNTIME_CAPABILITY_MANIFEST,
   });
 
@@ -2329,34 +2315,6 @@ export async function handleConversationMessage(
             });
             break;
           }
-          const execGate = evaluatePlaybookExecutionGate({
-            intent: intent.intent,
-            playbookEntry,
-            loadedPlaybook,
-            confirmedDestructiveAction,
-            approvalMode: "execute",
-            confirmationContext: {
-              status: claimed.status,
-              chatId: claimed.confirmation.chatId,
-              expectedChatId: input.chatId,
-              targetId: claimed.confirmation.targetId,
-              expectedTargetId: watcher.id,
-              targetSnapshot: confirmedTargetSnapshot,
-              snapshotVerified: true,
-              expiresAt: claimed.confirmation.expiresAt,
-              now,
-            },
-            capabilityManifest: deps.capabilityManifest ?? RUNTIME_CAPABILITY_MANIFEST,
-          });
-          if (!execGate.allowed) {
-            responseText = `I could not perform that destructive action safely: ${execGate.reason}. No watch was removed.`;
-            qualityChecks = verifyWatchChecks({
-              action: "remove",
-              succeeded: false,
-              detail: execGate.reason,
-            });
-            break;
-          }
           capabilitiesInvoked.push("deleteTopicWatcherById");
           const expectedSnapshot = {
             name: confirmedTargetSnapshot.name as string,
@@ -2918,39 +2876,6 @@ export async function handleConversationMessage(
                 label: "Document confirmation claim",
                 condition: false,
                 evidence: `Confirmation claim status: ${claimed.status}`,
-                failOutcome: "failed",
-                humanReviewRequired: true,
-              }),
-            ];
-            break;
-          }
-          const execGate = evaluatePlaybookExecutionGate({
-            intent: intent.intent,
-            playbookEntry,
-            loadedPlaybook,
-            confirmedDestructiveAction,
-            approvalMode: "execute",
-            confirmationContext: {
-              status: claimed.status,
-              chatId: claimed.confirmation.chatId,
-              expectedChatId: input.chatId,
-              targetId: claimed.confirmation.targetId,
-              expectedTargetId: document.id,
-              targetSnapshot: confirmedTargetSnapshot,
-              snapshotVerified: true,
-              expiresAt: claimed.confirmation.expiresAt,
-              now,
-            },
-            capabilityManifest: deps.capabilityManifest ?? RUNTIME_CAPABILITY_MANIFEST,
-          });
-          if (!execGate.allowed) {
-            responseText = `I could not perform that destructive action safely: ${execGate.reason}. No document was deleted.`;
-            qualityChecks = [
-              evaluateCheck({
-                id: "deletion_verified",
-                label: "Document deletion execution gate",
-                condition: false,
-                evidence: execGate.reason,
                 failOutcome: "failed",
                 humanReviewRequired: true,
               }),
@@ -3637,35 +3562,6 @@ export async function handleConversationMessage(
             });
             break;
           }
-          const execGate = evaluatePlaybookExecutionGate({
-            intent: intent.intent,
-            playbookEntry,
-            loadedPlaybook,
-            confirmedDestructiveAction,
-            approvalMode: "execute",
-            confirmationContext: {
-              status: claimed.status,
-              chatId: claimed.confirmation.chatId,
-              expectedChatId: input.chatId,
-              targetId: claimed.confirmation.targetId,
-              expectedTargetId: found.reminder.id,
-              targetSnapshot: confirmedTargetSnapshot,
-              snapshotVerified: true,
-              expiresAt: claimed.confirmation.expiresAt,
-              now,
-            },
-            capabilityManifest: deps.capabilityManifest ?? RUNTIME_CAPABILITY_MANIFEST,
-          });
-          if (!execGate.allowed) {
-            responseText = `I could not perform that destructive action safely: ${execGate.reason}. No reminder was cancelled.`;
-            qualityChecks = verifyReminderChecks({
-              action: "cancel",
-              persistedId: found.reminder.id,
-              succeeded: false,
-              detail: execGate.reason,
-            });
-            break;
-          }
         }
 
         capabilitiesInvoked.push(isComplete ? "completeReminder" : "cancelReminder");
@@ -3756,7 +3652,7 @@ export async function handleConversationMessage(
             }),
           ];
         } catch (err) {
-          const reason = err instanceof Error ? redactSensitiveText(err) : "AI model error";
+          const reason = err instanceof Error ? err.message : "AI model error";
           console.warn("[conversation] AI reply fallback activated:", reason);
           const isTwitterOrIntegrationQuestion =
             /\b(twitter|x\b|feed|connect|integrate|see\s+my)\b/i.test(normalizedText) ||
@@ -3791,7 +3687,7 @@ export async function handleConversationMessage(
       }
     }
   } catch (err) {
-    executionError = err instanceof Error ? redactSensitiveText(err) : "Unknown orchestrator error";
+    executionError = err instanceof Error ? err.message : "Unknown orchestrator error";
     console.error("[orchestrator] execution failed:", executionError);
     responseText = "Something went wrong on my side while handling that request, and I've logged it.";
     qualityChecks = [

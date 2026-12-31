@@ -28,7 +28,7 @@ const TYPO_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\bdevelopment\b/gi, "development"],
   [/\bscholorship\b/gi, "scholarship"],
   [/\bscolarship\b/gi, "scholarship"],
-  [/\b(?:oppotunity|opportunity)\b/gi, "opportunity"],
+  [/\boppotunity|opportunity\b/gi, "opportunity"],
   [/\bquatum\b/gi, "quantum"],
   [/\bteck\b/gi, "tech"],
   [/\blatest\s+ai\s+gist\b/gi, "latest AI news"],

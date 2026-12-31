@@ -1,6 +1,5 @@
 import { intentIdSchema, type IntentId } from "../interaction/intent-contract.js";
 import {
-  getMissingCapabilityApprovals,
   getRequiredApprovalForIntent,
   RUNTIME_CAPABILITY_MANIFEST,
   type RuntimeCapabilitySpec,
@@ -340,15 +339,6 @@ export function validateRegistry(
             `Active playbook "${entry.id}" requires unimplemented/unknown capability "${cap}"`
           );
         }
-      }
-      for (const missingCapApproval of getMissingCapabilityApprovals(
-        entry.requiredCapabilities,
-        entry.requiresOwnerApprovalFor,
-        manifest
-      )) {
-        errors.push(
-          `Active playbook "${entry.id}" requires a destructive capability without declaring requiresOwnerApprovalFor "${missingCapApproval}"`
-        );
       }
       for (const intent of entry.intents) {
         const requiredApproval = getRequiredApprovalForIntent(intent);

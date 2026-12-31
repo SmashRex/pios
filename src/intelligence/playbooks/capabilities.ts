@@ -5,8 +5,6 @@ export type RuntimeCapabilitySpec = {
   id: string;
   implemented: boolean;
   description: string;
-  destructive?: boolean;
-  requiredApproval?: string;
 };
 
 /**
@@ -33,13 +31,7 @@ export const RUNTIME_CAPABILITY_MANIFEST: Readonly<Record<string, RuntimeCapabil
   // Document intelligence
   document_store: { id: "document_store", implemented: true, description: "Store uploaded owner documents" },
   document_search: { id: "document_search", implemented: true, description: "Search and excerpt stored owner documents" },
-  document_delete: {
-    id: "document_delete",
-    implemented: true,
-    description: "Confirmed owner document deletion",
-    destructive: true,
-    requiredApproval: "delete_document",
-  },
+  document_delete: { id: "document_delete", implemented: true, description: "Confirmed owner document deletion" },
 
   // Reminder management
   reminder_store: { id: "reminder_store", implemented: true, description: "Persist, update, complete, and cancel reminders" },
@@ -72,21 +64,6 @@ export function getRequiredApprovalForIntent(intent: IntentId): string | null {
   return DESTRUCTIVE_INTENT_APPROVAL_MAP[intent] ?? null;
 }
 
-export function getMissingCapabilityApprovals(
-  requiredCapabilities: readonly string[],
-  declaredApprovals: readonly string[],
-  manifest: Readonly<Record<string, RuntimeCapabilitySpec>> = RUNTIME_CAPABILITY_MANIFEST
-): string[] {
-  const missing: string[] = [];
-  for (const cap of requiredCapabilities) {
-    const spec = manifest[cap];
-    if (spec?.destructive && spec.requiredApproval && !declaredApprovals.includes(spec.requiredApproval)) {
-      missing.push(spec.requiredApproval);
-    }
-  }
-  return missing;
-}
-
 export type CapabilityCheckResult = {
   passed: boolean;
   required: string[];
@@ -111,18 +88,6 @@ export function verifyPlaybookCapabilities(
   };
 }
 
-export type ConfirmationGateContext = {
-  status?: string | null;
-  chatId?: number | null;
-  expectedChatId?: number | null;
-  targetId?: string | null;
-  expectedTargetId?: string | null;
-  targetSnapshot?: Record<string, unknown> | null;
-  snapshotVerified?: boolean;
-  expiresAt?: Date | null;
-  now?: Date;
-};
-
 export type PlaybookExecutionGateResult =
   | {
       allowed: true;
@@ -143,14 +108,7 @@ export type PlaybookExecutionGateResult =
         | "intent_not_supported"
         | "capability_unavailable"
         | "approval_undeclared"
-        | "approval_mismatch"
-        | "approval_required"
-        | "approval_invalid"
-        | "approval_expired"
-        | "approval_wrong_owner"
-        | "approval_wrong_target"
-        | "approval_snapshot_invalid"
-        | "approval_snapshot_mismatch";
+        | "approval_mismatch";
       reason: string;
       capabilityCheck: CapabilityCheckResult;
       approvalCheck: {
@@ -164,37 +122,21 @@ export type PlaybookExecutionGateResult =
  * Single authoritative runtime execution gate enforced for ALL playbooks
  * (both destructive and non-destructive) before creating an execution record
  * or invoking downstream capabilities.
- *
- * In default `approvalMode: "execute"`, destructive intents CANNOT pass without
- * confirmed owner approval (and any supplied confirmation context must match
- * owner chat, target ID, valid non-expired status, and verified snapshot).
- * Callers creating a confirmation prompt must opt in explicitly via
- * `approvalMode: "prepare_confirmation"`.
  */
 export function evaluatePlaybookExecutionGate(params: {
   intent: IntentId;
   playbookEntry: PlaybookRegistryEntry;
   loadedPlaybook: LoadedPlaybook | null;
   confirmedDestructiveAction?: string | null;
-  approvalMode?: "execute" | "prepare_confirmation";
-  confirmationContext?: ConfirmationGateContext;
   capabilityManifest?: Readonly<Record<string, RuntimeCapabilitySpec>>;
 }): PlaybookExecutionGateResult {
-  const mode: "execute" | "prepare_confirmation" = params.approvalMode ?? "execute";
-  const manifest = params.capabilityManifest ?? RUNTIME_CAPABILITY_MANIFEST;
   const capabilityCheck = verifyPlaybookCapabilities(
     params.playbookEntry.requiredCapabilities,
-    manifest
-  );
-  const missingCapabilityApprovals = getMissingCapabilityApprovals(
-    params.playbookEntry.requiredCapabilities,
-    params.playbookEntry.requiresOwnerApprovalFor,
-    manifest
+    params.capabilityManifest
   );
   const requiredApproval = getRequiredApprovalForIntent(params.intent);
   const declaredApproval = requiredApproval
-    ? params.playbookEntry.requiresOwnerApprovalFor.includes(requiredApproval) &&
-      missingCapabilityApprovals.length === 0
+    ? params.playbookEntry.requiresOwnerApprovalFor.includes(requiredApproval)
     : false;
   const confirmed = Boolean(
     requiredApproval && params.confirmedDestructiveAction === requiredApproval
@@ -255,16 +197,6 @@ export function evaluatePlaybookExecutionGate(params: {
     };
   }
 
-  if (missingCapabilityApprovals.length > 0) {
-    return {
-      allowed: false,
-      code: "approval_undeclared",
-      reason: `Playbook "${params.playbookEntry.id}" uses destructive capability requiring undeclared approval "${missingCapabilityApprovals[0]}"`,
-      capabilityCheck,
-      approvalCheck,
-    };
-  }
-
   if (requiredApproval && !declaredApproval) {
     return {
       allowed: false,
@@ -287,94 +219,6 @@ export function evaluatePlaybookExecutionGate(params: {
       capabilityCheck,
       approvalCheck,
     };
-  }
-
-  if (requiredApproval && mode !== "prepare_confirmation") {
-    if (!confirmed) {
-      return {
-        allowed: false,
-        code: "approval_required",
-        reason: `Destructive intent "${params.intent}" requires confirmed owner approval "${requiredApproval}"`,
-        capabilityCheck,
-        approvalCheck,
-      };
-    }
-
-    const ctx = params.confirmationContext;
-    if (ctx) {
-      if (ctx.status !== undefined && ctx.status !== "confirmed") {
-        return {
-          allowed: false,
-          code: "approval_invalid",
-          reason: `Owner confirmation status "${String(ctx.status)}" is not valid for execution`,
-          capabilityCheck,
-          approvalCheck,
-        };
-      }
-      if (ctx.expiresAt instanceof Date) {
-        const nowMs = (ctx.now ?? new Date()).getTime();
-        if (ctx.expiresAt.getTime() <= nowMs) {
-          return {
-            allowed: false,
-            code: "approval_expired",
-            reason: "Owner confirmation has expired",
-            capabilityCheck,
-            approvalCheck,
-          };
-        }
-      }
-      if (
-        (ctx.chatId !== undefined || ctx.expectedChatId !== undefined) &&
-        (typeof ctx.chatId !== "number" ||
-          !Number.isSafeInteger(ctx.chatId) ||
-          typeof ctx.expectedChatId !== "number" ||
-          ctx.chatId !== ctx.expectedChatId)
-      ) {
-        return {
-          allowed: false,
-          code: "approval_wrong_owner",
-          reason: "Owner confirmation does not belong to the active owner chat",
-          capabilityCheck,
-          approvalCheck,
-        };
-      }
-      if (
-        (ctx.targetId !== undefined || ctx.expectedTargetId !== undefined) &&
-        (!ctx.targetId || !ctx.expectedTargetId || ctx.targetId !== ctx.expectedTargetId)
-      ) {
-        return {
-          allowed: false,
-          code: "approval_wrong_target",
-          reason: "Owner confirmation target does not match the execution target",
-          capabilityCheck,
-          approvalCheck,
-        };
-      }
-      if (
-        ctx.targetSnapshot !== undefined &&
-        (!ctx.targetSnapshot ||
-          typeof ctx.targetSnapshot !== "object" ||
-          Array.isArray(ctx.targetSnapshot) ||
-          Object.keys(ctx.targetSnapshot).length === 0)
-      ) {
-        return {
-          allowed: false,
-          code: "approval_snapshot_invalid",
-          reason: "Owner confirmation snapshot is missing or empty",
-          capabilityCheck,
-          approvalCheck,
-        };
-      }
-      if (ctx.snapshotVerified === false) {
-        return {
-          allowed: false,
-          code: "approval_snapshot_mismatch",
-          reason: "Confirmed target state no longer matches its confirmation snapshot",
-          capabilityCheck,
-          approvalCheck,
-        };
-      }
-    }
   }
 
   return {

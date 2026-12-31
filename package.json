@@ -5,8 +5,8 @@
   "main": "dist/index.js",
   "type": "module",
   "engines": {
-    "node": "24.x",
-    "npm": "11.x"
+    "node": ">=22",
+    "npm": ">=10"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",

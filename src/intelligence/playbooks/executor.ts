@@ -3,7 +3,6 @@ import { eq } from "drizzle-orm";
 import { isDatabaseConfigured } from "../../config.js";
 import { db } from "../../db/client.js";
 import { playbookExecutions } from "../../db/schema.js";
-import { redactSensitiveText } from "../../security/redact-error.js";
 import { deriveExecutionStatus } from "./validator.js";
 import type {
   ExecutionStatus,
@@ -93,7 +92,7 @@ export async function startPlaybookExecution(params: {
       "[playbooks] execution start persistence failed:",
       JSON.stringify({
         sqlstate: pgError.code ?? pgError.cause?.code ?? null,
-        detail: pgError.detail ? redactSensitiveText(pgError.detail, { maxLength: 300 }) : null,
+        detail: pgError.detail ? pgError.detail.slice(0, 300) : null,
         chatId: record.chatId,
         telegramUpdateId: record.telegramUpdateId ?? null,
         telegramMessageId: record.telegramMessageId ?? null,
@@ -163,7 +162,7 @@ export async function finishPlaybookExecution(
       })
       .where(eq(playbookExecutions.id, record.id));
   } catch (err) {
-    const finishErr = redactSensitiveText(err, { maxLength: 300 });
+    const finishErr = (err as Error).message;
     console.warn("[playbooks] could not persist execution finish:", finishErr);
     return {
       ...updated,
@@ -204,7 +203,7 @@ export async function updatePlaybookDeliveryStatus(
       })
       .where(eq(playbookExecutions.id, executionId));
   } catch (err) {
-    console.warn("[playbooks] could not update delivery status:", redactSensitiveText(err));
+    console.warn("[playbooks] could not update delivery status:", (err as Error).message);
   }
 }
 
