@@ -3,6 +3,7 @@ import { db } from "../db/client.js";
 import { telegramMessages } from "../db/schema.js";
 import { isOverlapped } from "./track-overlapping-messages.js";
 import { toTelegramHtml } from "../intelligence/interaction/response-formatter.js";
+import { redactSensitiveText } from "../security/redact-error.js";
 import { splitTelegramMessage, TELEGRAM_HARD_MAX_CHARS } from "./message-splitter.js";
 
 export class TelegramDeliveryError extends Error {
@@ -88,7 +89,7 @@ export async function replyAndStore(
         sent = await ctx.reply(plainChunk, chunkOptions);
       }
     } catch (err) {
-      const reason = err instanceof Error ? err.message : "Telegram send failed";
+      const reason = redactSensitiveText(err);
       throw new TelegramDeliveryError(
         chunks.length > 1
           ? `Telegram send failed on part ${i + 1}/${chunks.length}: ${reason}`
@@ -110,7 +111,10 @@ export async function replyAndStore(
         })
         .onConflictDoNothing();
     } catch (err) {
-      console.warn("[telegram] outgoing message delivered but persistence failed:", (err as Error).message);
+      console.warn(
+        "[telegram] outgoing message delivered but persistence failed:",
+        redactSensitiveText(err)
+      );
     }
   }
 

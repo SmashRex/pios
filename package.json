@@ -31,6 +31,7 @@
     "test:phase5": "tsx scripts/test-phase5-playbook-architecture.ts",
     "test:phase5:db": "tsx scripts/test-phase5-playbooks-db.ts",
     "test:phase6": "tsx scripts/test-phase6-independent-verification.ts",
+    "test:phase7": "tsx scripts/test-phase7-operational-reliability.ts",
     "eval:language": "tsx scripts/eval-language-understanding.ts",
     "eval:language:after": "tsx scripts/eval-language-understanding.ts --after",
     "eval:language:gemini": "tsx scripts/eval-language-understanding-gemini.ts",

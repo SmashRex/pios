@@ -75,6 +75,57 @@
   2. Owner decision needed: (a) accept/decline Cloudflare R2 card-on-file for working storage (or defer to Drive/local fallback); (b) confirm privacy posture for `gemini-embedding-001` free tier vs local/deferred embeddings; (c) confirm whether incoming 20–50 MB files require a Local Bot API server.
   3. Move `jszip` to `dependencies` if runtime DOCX creation/editing is added in K1+.
 
+## Phase 7: Security and Operational Reliability — 2026-12-31 (Reconciled After K0, 2027-01-01)
+
+- **Status:** **`COMPLETE OFFLINE WITH DEFERRED OPERATIONAL RISKS`** — Code hardening, centralized secret/error redaction, health/shutdown lifecycle, Resend fail-closed configuration, `N-11` concurrency/dedup tests, and `P1-D14` token normalization are implemented and verified offline. Live external services, bot token rotation (`OPS-01`), live Neon reconciliation (`OPS-03`), DB hygiene (`OPS-04`), Resend HTTP 401 (`OPS-05`), live Telegram acceptance (`OPS-07`), and backup/restore + doc encryption/OCR/AV policy (`OPS-08`) remain owner-side deferred/blocked items. **No Phase 8 created; no Git commands executed; `.env`/`.env.example` untouched; zero secrets or `DATABASE_URL` printed.**
+- **2027-01-01 Post-K0 Reconciliation Note:** A subsequent Document Intelligence Phase K0 session had overwritten/dropped the Phase 7 & Phase 6 Closure records from `HANDOVER.md`, `CHANGELOG.md`, and `PIOS_REMEDIATION_ISSUE_TRACKER.md`, and reverted safeguards in `src/documents/download-telegram-file.ts`, `src/telegram/store.ts`, and `src/telegram/bot.ts`. **All Phase K0 work was preserved intact**, and the reverted Phase 6/7 safeguards were merged back into those 3 files (plus aligning `scripts/test-knowledge-k0.ts` Test 8 to `redactSensitiveText` and `scripts/test-knowledge-k0-batch2.ts` Test 6 to a valid-format synthetic bot token):
+  - `src/documents/download-telegram-file.ts`: kept K0 `MAX_TELEGRAM_DOCUMENT_BYTES`/`formatBytesAsMb` AND restored `validateTelegramTokenFormat()` + `redactSensitiveText(err, { knownSecrets: [token, trimmedToken] })`.
+  - `src/telegram/store.ts`: kept K0 `splitTelegramMessage`/`TelegramDeliveryError` AND restored `redactSensitiveText(err)` on delivery error message and DB persistence warning.
+  - `src/telegram/bot.ts`: kept K0 `MAX_TELEGRAM_DOCUMENT_BYTES`/`formatBytesAsMb` AND restored `gateSlashDestructivePreparation()` (`playbookRegistry`/`loadPlaybook` deps) on `/watch remove`, `/docdelete`, and `/remind cancel`, centralized `redactSensitiveText()` in `bot.catch()`, `/brief`, `message:document`, and replaced all 9 bare silent `catch {}` blocks with redacted error logging.
+- **Key Phase 7 modules verified intact on disk:**
+  - `src/security/redact-error.ts`: Centralized secret/DB-URL/URL-userinfo/header/Bearer/API-key/Telegram bot token (`TELEGRAM_BOT_TOKEN_RE`) redaction.
+  - `src/health/runtime-status.ts`: Full runtime readiness tracker (`ready`/`degraded`, `unhandledErrorCount`, scheduler cycle `onCycleSuccess`/`onCycleError`, Telegram/DB state).
+  - `src/server.ts`: `evaluateWebhookStartupConfig()` (`AUDIT-WH-01`), `/health` (`200` ready / `503` degraded), sanitized `/health/db` (`503` `"Database health check failed"` with zero host/password/stack leak), sanitized `/`.
+  - `src/index.ts`: `KNOWN_SECRETS`, `unhandledRejection`/`uncaughtException` degradation tracking, isolated `onClose` graceful shutdown, `config.PORT`.
+  - `src/config.ts`: `validateTelegramTokenFormat()`, `validateResendConfiguration()`.
+  - `src/scheduler/worker.ts` & `src/scheduler/handlers.ts`: `onCycleSuccess`/`onCycleError` callbacks; terminal `"failed"` state on `outcome.retryable === false`.
+  - `src/email/resend-client.ts` & `src/email/email-service.ts`: preflight validation, timeout handling, non-retryable `ResendError` (`retryable?: boolean`).
+  - `src/safety/destructive-confirmations.ts` (`P1-D14`): returns `normalizedToken` consistently across all 8 PostgreSQL branches (matches in-memory lowercase normalization).
+  - `scripts/test-phase7-operational-reliability.ts`: 11-test offline operational reliability suite (incl. `OPS-02`, `OPS-04`, `OPS-05`, `OPS-06`, `OPS-08`, `P1-D14`, `N-11`, `P1-D11`).
+- **Master Manual Testing Guide:** `MANUAL_TESTING_GUIDE.md` (1,003 lines, **102** deduplicated manual checks across Phases 1–7, all initialized **`NOT STARTED`**; supersedes deleted `PHASE7_MANUAL_TESTING_GUIDE.md`; `0` missing among 85 original + 6 `AUDIT-*` IDs).
+- **Owner-Side Operational Runbooks (Preserved for Reference):**
+  - **`OPS-01` Bot Token Rotation (5 steps):** (1) Rotate via BotFather `/revoke` (never paste in chat/logs); (2) update host secrets manager & local `.env`; (3) update webhook secret if `TELEGRAM_MODE=webhook`; (4) restart single PIOS instance and verify `/health` = `200` + zero `409` conflicts; (5) test owner `/start` + confirm unauthorized chat ignored.
+  - **`OPS-03` Drizzle Migration Reconciliation Proposal (Non-Destructive):** Historical `neondb` observation noted `drizzle.__drizzle_migrations` = `13` rows (`0000`–`0009_high_hellion`–`0011`, with `0012`–`0018` applied out-of-band); K0 Closure also confirmed `0009_snapshot.json` matches orphan `0009_high_hellion.sql` and `0010`–`0018` lack snapshot files. Sequence: Neon branch snapshot → read-only `MAN-DB-01`–`03` parity check → isolate `0009_high_hellion.sql` after owner approval → factual SQL journal backfill + snapshot alignment (never run blind `drizzle-kit migrate`).
+  - **`OPS-08` Backup & Restore Runbook:** Named Neon branch snapshot → `pg_dump` custom archive encrypted off-repo → `pg_restore --list` integrity check → restore into disposable DB and run DB suites → record RTO, clean up temp restore branch, keep `DOCUMENTS_ENABLED=false` until encryption/OCR/AV policy is signed off.
+  - **`OPS-07` 11-Topic Telegram Acceptance Checklist:** Covered in full in `MANUAL_TESTING_GUIDE.md` (auth/owner restriction, dedup/overlap, `/start`/`/ai`/`/brief`, `/watch`, `/docsearch`/`/docdelete`, `/remind`, `/confirm` lifecycle, natural-language destructive safety, follow-up/context, error recovery & redaction, HTTP `/health` vs Telegram `/health`).
+- **Verification Evidence (Re-run after 2027-01-01 merge, Node `v22.24.0`, `0` outbound HTTP):**
+  - `compile_applet`: **PASS**; `lint_applet`: **PASS** (`tsc --noEmit` + `scripts/tsconfig.json`).
+  - `npx tsx scripts/test-phase7-operational-reliability.ts`: exit `0` — **`11/11 PASS`**.
+  - `npx tsx scripts/test-phase6-audit-remediation.ts`: exit `0` — **PASS**.
+  - `npx tsx scripts/test-telegram-command-routing.ts`: exit `0` — **`16/16 PASS`** (incl. slash destructive gate failure tests for `/watch remove`, `/docdelete`, `/remind cancel`).
+  - `npx tsx scripts/test-knowledge-k0.ts`: exit `0` — **`8/8 PASS`**.
+  - `npx tsx scripts/test-knowledge-k0-batch2.ts`: exit `0` — **`9/9 PASS`**.
+  - `npx tsx scripts/test-document-processing.ts`: exit `0` — **`5/5 PASS`**.
+  - `npm run test:phase6`: exit `0` — **`77` rows (`62 PASS`, `0 FAIL`, `0 DIAGNOSTIC_KNOWN_DEFERRED`, `15 DIAGNOSTIC_NOW_PASSING`)**.
+  - `npx tsx scripts/test-phase6-mutation-checks.ts`: exit `0` — **`11/11 KILLED`, `0` survived, `0` skipped, `finishCatchFaultInjectionPassed=true`**.
+  - `npm run test:phase5`: exit `0` — **`15/15 PASS`**.
+  - `npm run test:safety`: exit `0` — **`22 + 5 + 11 + 8 = 46` checks PASS**.
+  - **Prior Phase 7 DB baseline (not re-run in sandbox because `DATABASE_URL` is unset):** `test:confirmations:db` **`9/9`**, `test-pending-clarifications-db.ts` **`5/5`**, `test:phase4:db` **`6/6`**, `test:phase5:db` **`PASS`**.
+- **Exact continuation point:** Owner executes `MANUAL_TESTING_GUIDE.md` (102 checks, all `NOT STARTED`) alongside `PIOS_K0_MANUAL_VERIFICATION_GUIDE.md` (`MAN-DB-01`–`03`, `DEC-K0-01`–`05`), rotates bot token (`OPS-01`), reconciles `OPS-03`, validates Resend (`OPS-05`), runs live Telegram acceptance (`OPS-07`), and verifies on Node `24.x` (`NEW-02`).
+
+## Phase 6 Closure Remediation Pass (`AUDIT-F-01`, `AUDIT-F-NEW-01`, `AUDIT-F-02`, `AUDIT-F-05`, `AUDIT-F-06`, `AUDIT-WH-01`, `P1-D10`, `P1-D11`) — 2026-12-31 (Reconciled After K0, 2027-01-01)
+
+- **Status:** **`CLOSED WITH DEFERRED RISKS`** (same-agent verification; external human/third-party audit, live providers/Telegram replay, and Node `24.x` remain open).
+- **Remediations confirmed intact on disk:**
+  - **`AUDIT-F-01` (Central destructive playbook gate):** `evaluatePlaybookExecutionGate()` enforces `DESTRUCTIVE_CAPABILITY_APPROVAL_MAP` (`document_delete`, `reminder_cancel`, `topic_watcher_delete`), `approvalMode` (`"prepare_confirmation"` / `"validate_confirmation"` / `"execute"`), and `snapshotVerified === true` in `execute` mode; `conversation-service.ts` uses `preConsumeGate` + `topApprovalMode` + `snapshotVerified`; **restored** `gateSlashDestructivePreparation()` on `/watch remove`, `/docdelete`, and `/remind cancel` in `src/telegram/bot.ts`.
+  - **`AUDIT-F-NEW-01` (Hedged / deliberative / reported-past destructive safety):** `hasCleanTrailingDecisiveOverride`, `REPORTED_PAST_DESTRUCTIVE_RE`, and `HEDGED_DESTRUCTIVE_RE` intact in `src/intelligence/interaction/intent-resolver.ts` (`M-11` killed, `A-14` PASS).
+  - **`AUDIT-F-02` (Centralized secret & error redaction):** `src/security/redact-error.ts` (`TELEGRAM_BOT_TOKEN_RE`), `redactDiagnosticError()` in `conversation-service.ts`, and restored `redactSensitiveText()` across `src/telegram/bot.ts`, `src/telegram/store.ts`, and `src/documents/download-telegram-file.ts`.
+  - **`AUDIT-F-05` (Regex alternation precedence):** `NFKD` + `(?:oppotunity|opportunity)` intact in `src/intelligence/interaction/language-normalizer.ts`.
+  - **`AUDIT-F-06` & `P1-D10` (Multi-layer offline network isolation):** `scripts/offline-test-env.ts` intact including `WebSocket`, `undici`, `node:http`, `node:https`, `node:net`, and `node:dns` traps.
+  - **`AUDIT-WH-01` (Webhook startup fail-closed):** `evaluateWebhookStartupConfig()` in `src/server.ts` rejects missing webhook secret cleanly and degrades `/health` (`503`).
+  - **`P1-D11` (Script isolation migration):** All 10 formerly unguarded legacy scripts and `test-pending-clarifications-db.ts` enforce `test-db-guard.ts` without static DB client imports (`0` unguarded scripts; total `test-*.ts` scripts now `55` including K0 suites).
+- **Evidence (re-verified 2027-01-01, `0` outbound HTTP):** `npm run test:phase6` (**`77` rows: `62 PASS`, `0 FAIL`, `15 DIAGNOSTIC_NOW_PASSING`**), `test-phase6-mutation-checks.ts` (**`11/11 KILLED`**, `finishCatchFaultInjectionPassed=true`), `test-phase6-audit-remediation.ts` (**`PASS`**), `test-telegram-command-routing.ts` (**`16/16 PASS`**).
+
 ## Phase 6 Defect-Fix Pass: Safety, Conversation Integrity & AI Reliability — 2026-12-31
 
 - **Status:** **`IMPLEMENTED & VERIFIED OFFLINE — PARTIAL overall`** (awaiting external human/third-party audit, live providers/Telegram replay, Node `24.x`, and Phase 7) — **Phase 7 NOT started**; **no Git commands executed**; `.env` untouched; zero secrets or `DATABASE_URL` printed; zero live Gemini/OpenRouter/Telegram/Resend calls.

@@ -1,12 +1,26 @@
 import { eq, inArray } from "drizzle-orm";
-import { db, pool } from "../src/db/client.js";
-import { briefItems, briefs } from "../src/db/schema.js";
-import { findStoriesForBrief } from "../src/brief/find-stories-for-brief.js";
-import { findRecentBrief, saveBrief } from "../src/brief/save-and-reuse-briefs.js";
+import { installNoExternalFetchTrap } from "./offline-test-env.js";
+import { assertDisposableTestDatabase, prepareIsolatedDbEnv } from "./test-db-guard.js";
+
+const fetchTrap = installNoExternalFetchTrap("test-brief-saving-and-reuse");
+prepareIsolatedDbEnv();
+
+const [
+  { db, pool },
+  { briefItems, briefs },
+  { findStoriesForBrief },
+  { findRecentBrief, saveBrief },
+] = await Promise.all([
+  import("../src/db/client.js"),
+  import("../src/db/schema.js"),
+  import("../src/brief/find-stories-for-brief.js"),
+  import("../src/brief/save-and-reuse-briefs.js"),
+]);
 
 const createdIds: string[] = [];
 
 try {
+  await assertDisposableTestDatabase(db);
   const before = await findStoriesForBrief({ hours: 24 * 30 });
   const first = before[0];
   if (!first) throw new Error("no stored stories from the last 30 days to test with");
@@ -27,7 +41,7 @@ try {
   const items = await db.select().from(briefItems).where(eq(briefItems.briefId, briefId));
   console.log(
     "3) item saved with a copy of the story ->",
-    items.length === 1 && items[0]?.position === 1 && items[0]?.title === first.title && items[0]?.url === first.url && items[0]?.category === "AI" && items[0]?.line === "test line",  
+    items.length === 1 && items[0]?.position === 1 && items[0]?.title === first.title && items[0]?.url === first.url && items[0]?.category === "AI" && items[0]?.line === "test line",
     "(expect true)"
   );
 
@@ -50,7 +64,8 @@ try {
   console.log("6) an empty brief is saved and found ->", latest?.id === emptyId && latest.messageText === "", "(expect true)");
 } finally {
   if (createdIds.length > 0) {
-    await db.delete(briefs).where(inArray(briefs.id, createdIds));
+    await db.delete(briefs).where(inArray(briefs.id, createdIds)).catch(() => {});
   }
-  await pool.end();
+  await pool.end().catch(() => {});
+  fetchTrap.restore();
 }

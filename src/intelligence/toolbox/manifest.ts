@@ -1,6 +1,7 @@
 import { readFile, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
+import { redactSensitiveText } from "../../security/redact-error.js";
 
 export const toolboxAssetTypeSchema = z.enum([
   "prompt",
@@ -107,7 +108,7 @@ export async function validateToolboxAssetForPlaybook(options: {
   } catch (err) {
     return {
       ok: false,
-      error: `Toolbox asset "${asset.id}" is missing or unreadable: ${(err as Error).message}`,
+      error: `Toolbox asset "${asset.id}" is missing or unreadable: ${redactSensitiveText(err, { maxLength: 180 })}`,
     };
   }
 

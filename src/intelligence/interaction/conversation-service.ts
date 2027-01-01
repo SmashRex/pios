@@ -43,6 +43,7 @@ import {
 import {
   evaluatePlaybookExecutionGate,
   RUNTIME_CAPABILITY_MANIFEST,
+  type ApprovalEvaluationMode,
   type RuntimeCapabilitySpec,
 } from "../playbooks/capabilities.js";
 import {
@@ -152,6 +153,7 @@ import {
   createDestructiveConfirmation,
   type DestructiveAction,
 } from "../../safety/destructive-confirmations.js";
+import { redactDiagnosticError, redactSensitiveText } from "../../security/redact-error.js";
 
 export type OutboundMessageContext = {
   contextType: MessageContextType;
@@ -579,6 +581,7 @@ export async function handleConversationMessage(
   let intent: ResolvedIntent | null = null;
   let confirmedDestructiveAction: DestructiveAction | null = null;
   let confirmedTargetSnapshot: Record<string, unknown> = {};
+  let confirmedRecord: Awaited<ReturnType<typeof createDestructiveConfirmation>> | null = null;
   const operationalSafety = analyzeOperationalSafety(originalText);
   const scopedExcludedReminderPositions =
     operationalSafety.kind === "scoped_exclusion"
@@ -770,6 +773,7 @@ export async function handleConversationMessage(
       }
       confirmedDestructiveAction = record.action;
       confirmedTargetSnapshot = record.targetSnapshot;
+      confirmedRecord = record;
       intent = parsedConfirmationIntent.data;
     } else {
       const reply = confirmation.status === "expired"
@@ -1329,17 +1333,6 @@ export async function handleConversationMessage(
   let aiInterpretation: Awaited<ReturnType<typeof interpretLanguageUnderstanding>> = null;
   let aiInterpretationAttempted = false;
   let aiInterpretationFailed = false;
-  const redactDiagnosticError = (error: unknown): string => {
-    const name = error instanceof Error && error.name ? error.name : "Error";
-    const rawMsg = error instanceof Error ? error.message : String(error ?? "unknown error");
-    const redacted = rawMsg
-      .replace(/postgres(?:ql)?:\/\/\S+/gi, "[redacted-db-url]")
-      .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, "Bearer [redacted]")
-      .replace(/\b(?:sk-[A-Za-z0-9_\-]{10,}|AIza[0-9A-Za-z_\-]{10,}|re_[A-Za-z0-9_]{10,})\b/g, "[redacted-key]")
-      .replace(/\b\d{6,}:[A-Za-z0-9_\-]{20,}\b/g, "[redacted-bot-token]")
-      .slice(0, 200);
-    return `${name}: ${redacted}`;
-  };
   const aiAvailable = deps.aiEnabled ?? (isAnyAiConfigured || isGeminiConfigured);
   if (!intent && aiAvailable) {
     aiInterpretationAttempted = true;
@@ -1693,7 +1686,7 @@ export async function handleConversationMessage(
       ...(deps.playbookRegistry ? { registry: deps.playbookRegistry } : {}),
     });
   } catch (err) {
-    loadError = (err as Error).message;
+    loadError = redactSensitiveText(err);
     console.warn(`[playbooks] failed to load "${playbookEntry.id}":`, loadError);
   }
 
@@ -1706,11 +1699,31 @@ export async function handleConversationMessage(
           ? "remove_topic_watch"
           : null;
 
+  const topApprovalMode: ApprovalEvaluationMode = !destructiveAction
+    ? "execute"
+    : confirmedDestructiveAction
+      ? "validate_confirmation"
+      : "prepare_confirmation";
+
   const gate = evaluatePlaybookExecutionGate({
     intent: intent.intent,
     playbookEntry,
     loadedPlaybook,
     confirmedDestructiveAction,
+    approvalMode: topApprovalMode,
+    confirmationContext:
+      destructiveAction && confirmedDestructiveAction && confirmedRecord
+        ? {
+            status: "confirmed",
+            chatId: confirmedRecord.chatId,
+            expectedChatId: input.chatId,
+            targetId: confirmedRecord.targetId,
+            expectedTargetId: confirmedRecord.targetId,
+            targetSnapshot: confirmedTargetSnapshot,
+            expiresAt: confirmedRecord.expiresAt,
+            now,
+          }
+        : null,
     capabilityManifest: deps.capabilityManifest ?? RUNTIME_CAPABILITY_MANIFEST,
   });
 
@@ -2260,7 +2273,7 @@ export async function handleConversationMessage(
             });
           }
         } catch (err) {
-          const msg = err instanceof Error ? err.message : "unknown error";
+          const msg = err instanceof Error ? redactSensitiveText(err) : "unknown error";
           responseText = `I couldn't create that topic watch: ${msg}`;
           qualityChecks = verifyWatchChecks({
             action: "create",
@@ -2299,6 +2312,34 @@ export async function handleConversationMessage(
               action: "remove",
               succeeded: false,
               detail: "Confirmed target snapshot no longer matches the current watch",
+            });
+            break;
+          }
+          const preConsumeGate = evaluatePlaybookExecutionGate({
+            intent: intent.intent,
+            playbookEntry,
+            loadedPlaybook,
+            confirmedDestructiveAction,
+            approvalMode: "execute",
+            confirmationContext: {
+              status: confirmedRecord ? "confirmed" : "invalid",
+              chatId: confirmedRecord?.chatId ?? null,
+              expectedChatId: input.chatId,
+              targetId: confirmedRecord?.targetId ?? null,
+              expectedTargetId: watcher.id,
+              targetSnapshot: confirmedTargetSnapshot,
+              snapshotVerified: true,
+              expiresAt: confirmedRecord?.expiresAt ?? null,
+              now,
+            },
+            capabilityManifest: deps.capabilityManifest ?? RUNTIME_CAPABILITY_MANIFEST,
+          });
+          if (!preConsumeGate.allowed) {
+            responseText = `I could not perform that destructive action safely: ${preConsumeGate.reason}. No action was taken.`;
+            qualityChecks = verifyWatchChecks({
+              action: "remove",
+              succeeded: false,
+              detail: preConsumeGate.reason,
             });
             break;
           }
@@ -2859,6 +2900,39 @@ export async function handleConversationMessage(
             ];
             break;
           }
+          const preConsumeGate = evaluatePlaybookExecutionGate({
+            intent: intent.intent,
+            playbookEntry,
+            loadedPlaybook,
+            confirmedDestructiveAction,
+            approvalMode: "execute",
+            confirmationContext: {
+              status: confirmedRecord ? "confirmed" : "invalid",
+              chatId: confirmedRecord?.chatId ?? null,
+              expectedChatId: input.chatId,
+              targetId: confirmedRecord?.targetId ?? null,
+              expectedTargetId: document.id,
+              targetSnapshot: confirmedTargetSnapshot,
+              snapshotVerified: true,
+              expiresAt: confirmedRecord?.expiresAt ?? null,
+              now,
+            },
+            capabilityManifest: deps.capabilityManifest ?? RUNTIME_CAPABILITY_MANIFEST,
+          });
+          if (!preConsumeGate.allowed) {
+            responseText = `I could not perform that destructive action safely: ${preConsumeGate.reason}. No action was taken.`;
+            qualityChecks = [
+              evaluateCheck({
+                id: "deletion_verified",
+                label: "Document deletion approval gate verified",
+                condition: false,
+                evidence: preConsumeGate.reason,
+                failOutcome: "failed",
+                humanReviewRequired: true,
+              }),
+            ];
+            break;
+          }
           let claimed: Awaited<ReturnType<typeof consumeDestructiveConfirmation>>;
           try {
             claimed = await consumeDestructiveConfirmation({
@@ -3357,7 +3431,9 @@ export async function handleConversationMessage(
           });
         } catch (err) {
           responseText = formatClarificationQuestion(
-            err instanceof Error ? err.message : "That reminder update could not be validated.",
+            err instanceof Error
+              ? redactSensitiveText(err)
+              : "That reminder update could not be validated.",
             stylePrefs
           );
           qualityChecks = verifyReminderChecks({
@@ -3555,6 +3631,35 @@ export async function handleConversationMessage(
         }
 
         if (!isComplete && confirmedDestructiveAction === "cancel_reminder") {
+          const preConsumeGate = evaluatePlaybookExecutionGate({
+            intent: intent.intent,
+            playbookEntry,
+            loadedPlaybook,
+            confirmedDestructiveAction,
+            approvalMode: "execute",
+            confirmationContext: {
+              status: confirmedRecord ? "confirmed" : "invalid",
+              chatId: confirmedRecord?.chatId ?? null,
+              expectedChatId: input.chatId,
+              targetId: confirmedRecord?.targetId ?? null,
+              expectedTargetId: found.reminder.id,
+              targetSnapshot: confirmedTargetSnapshot,
+              snapshotVerified: true,
+              expiresAt: confirmedRecord?.expiresAt ?? null,
+              now,
+            },
+            capabilityManifest: deps.capabilityManifest ?? RUNTIME_CAPABILITY_MANIFEST,
+          });
+          if (!preConsumeGate.allowed) {
+            responseText = `I could not perform that destructive action safely: ${preConsumeGate.reason}. No action was taken.`;
+            qualityChecks = verifyReminderChecks({
+              action: "cancel",
+              persistedId: found.reminder.id,
+              succeeded: false,
+              detail: preConsumeGate.reason,
+            });
+            break;
+          }
           let claimed: Awaited<ReturnType<typeof consumeDestructiveConfirmation>>;
           try {
             claimed = await consumeDestructiveConfirmation({
@@ -3674,7 +3779,7 @@ export async function handleConversationMessage(
             }),
           ];
         } catch (err) {
-          const reason = err instanceof Error ? err.message : "AI model error";
+          const reason = redactSensitiveText(err);
           console.warn("[conversation] AI reply fallback activated:", reason);
           const isTwitterOrIntegrationQuestion =
             /\b(twitter|x\b|feed|connect|integrate|see\s+my)\b/i.test(normalizedText) ||
@@ -3709,7 +3814,7 @@ export async function handleConversationMessage(
       }
     }
   } catch (err) {
-    executionError = err instanceof Error ? err.message : "Unknown orchestrator error";
+    executionError = redactSensitiveText(err);
     console.error("[orchestrator] execution failed:", executionError);
     responseText = "Something went wrong on my side while handling that request, and I've logged it.";
     qualityChecks = [

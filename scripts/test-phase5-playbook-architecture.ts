@@ -756,8 +756,9 @@ await test("14. successful execution record captures selection, capability, appr
   assert.deepEqual(summary.rejectedRecommendations, []);
   assert.deepEqual(summary.approvalCheck, {
     required: null,
-    declared: false,
+    declared: true,
     confirmed: false,
+    mode: "execute",
   });
   assert.ok(Array.isArray(summary.validatedAssets));
   assert.ok((summary.validatedAssets as string[]).includes("quality-gate-checklist"));

@@ -16,6 +16,8 @@ export function createScheduler(options: {
   concurrency?: number;
   workerId?: string;
   log?: Pick<Console, "error" | "info">;
+  onCycleSuccess?: () => void;
+  onCycleError?: (errorMessage: string) => void;
 }): Scheduler {
   const workerId = options.workerId ?? `pi-os-${randomUUID()}`;
   const pollIntervalMs = options.pollIntervalMs ?? 5_000;
@@ -37,7 +39,7 @@ export function createScheduler(options: {
       jobs.map(async (job) => {
         const heartbeat = setInterval(() => {
           void extendJobLease(job.id, workerId, leaseSeconds).catch((error: unknown) =>
-            log.error(`[scheduler] could not extend lease for ${job.id}:`, error)
+            log.error(`[scheduler] could not extend lease for ${job.id}: ${safeOperationalError(error)}`)
           );
         }, Math.max(1_000, Math.floor((leaseSeconds * 1000) / 3)));
         try {
@@ -61,9 +63,14 @@ export function createScheduler(options: {
     if (stopped) return;
     timer = setTimeout(() => {
       activeCycle = runOnce()
-        .catch((error: unknown) =>
-          log.error(`[scheduler] polling failed: ${safeOperationalError(error)}`)
-        )
+        .then(() => {
+          options.onCycleSuccess?.();
+        })
+        .catch((error: unknown) => {
+          const safeMsg = safeOperationalError(error);
+          log.error(`[scheduler] polling failed: ${safeMsg}`);
+          options.onCycleError?.(safeMsg);
+        })
         .finally(() => {
           activeCycle = undefined;
           scheduleNext();

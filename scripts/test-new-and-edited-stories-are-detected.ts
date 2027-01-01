@@ -1,11 +1,30 @@
 import { desc, eq, inArray } from "drizzle-orm";
-import { db, pool } from "../src/db/client.js";
-import { newsItems, newsSources } from "../src/db/schema.js";
-import { checkSource } from "../src/news/check-one-source.js";
+import { installNoExternalFetchTrap } from "./offline-test-env.js";
+import { assertDisposableTestDatabase, prepareIsolatedDbEnv } from "./test-db-guard.js";
+
+const allowLive = process.argv.includes("--live") || process.env.PIOS_ALLOW_LIVE_TESTS === "true";
+const fetchTrap = allowLive ? null : installNoExternalFetchTrap("test-new-and-edited-stories-are-detected");
+prepareIsolatedDbEnv();
+
+const [
+  { db, pool },
+  { newsItems, newsSources },
+  { checkSource },
+] = await Promise.all([
+  import("../src/db/client.js"),
+  import("../src/db/schema.js"),
+  import("../src/news/check-one-source.js"),
+]);
 
 const SOURCE_NAME = "Node.js blog";
 
 try {
+  await assertDisposableTestDatabase(db);
+  if (!allowLive) {
+    throw new Error(
+      "Refusing destructive feed-mutation test without --live / PIOS_ALLOW_LIVE_TESTS=true (deletes and edits real news_items rows during test)."
+    );
+  }
   const [source] = await db.select().from(newsSources).where(eq(newsSources.name, SOURCE_NAME));
   if (!source) throw new Error(`${SOURCE_NAME} is not in news_sources`);
 
@@ -22,7 +41,7 @@ try {
 
   // Simulate: two stories we have never seen, and one story that was edited.
   await db.delete(newsItems).where(inArray(newsItems.id, toDelete.map((s) => s.id)));
-    await db
+  await db
     .update(newsItems)
     .set({ title: "EDITED FOR TEST", contentHash: "fake-hash-for-test" })
     .where(eq(newsItems.id, toEdit.id));
@@ -45,7 +64,7 @@ try {
     .select({ title: newsItems.title })
     .from(newsItems)
     .where(eq(newsItems.id, toEdit.id));
-    console.log("edited title was restored by the check:", restored?.title !== "EDITED FOR TEST", "(expect true)");
+  console.log("edited title was restored by the check:", restored?.title !== "EDITED FOR TEST", "(expect true)");
 
   // Cleanup: these stories are not really new, so mark them as found at setup again.
   await db
@@ -54,5 +73,6 @@ try {
     .where(inArray(newsItems.canonicalUrl, toDelete.map((s) => s.canonicalUrl)));
   console.log("cleanup done");
 } finally {
-  await pool.end();
+  await pool.end().catch(() => {});
+  fetchTrap?.restore();
 }

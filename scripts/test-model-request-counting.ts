@@ -1,12 +1,24 @@
 import { eq } from "drizzle-orm";
-import { db, pool } from "../src/db/client.js";
-import { geminiModelDailyUsage } from "../src/db/schema.js";
-import {
-  filterModelsWithRoom,
-  getUsageForToday,
-  markModelRateLimited,
-  recordModelRequest,
-} from "../src/ai/count-model-requests.js";
+import { installNoExternalFetchTrap } from "./offline-test-env.js";
+import { assertDisposableTestDatabase, prepareIsolatedDbEnv } from "./test-db-guard.js";
+
+const fetchTrap = installNoExternalFetchTrap("test-model-request-counting");
+prepareIsolatedDbEnv();
+
+const [
+  { db, pool },
+  { geminiModelDailyUsage },
+  {
+    filterModelsWithRoom,
+    getUsageForToday,
+    markModelRateLimited,
+    recordModelRequest,
+  },
+] = await Promise.all([
+  import("../src/db/client.js"),
+  import("../src/db/schema.js"),
+  import("../src/ai/count-model-requests.js"),
+]);
 
 const FAKE_MODEL_ID = "fake-model-for-counting-test";
 
@@ -18,6 +30,7 @@ const model = (id: string) => ({
 });
 
 try {
+  await assertDisposableTestDatabase(db);
   // Part 1: the filter, using made-up data
   const now = new Date();
   const minutesAgo = (m: number) => new Date(now.getTime() - m * 60_000);
@@ -44,6 +57,8 @@ try {
 } finally {
   await db
     .delete(geminiModelDailyUsage)
-    .where(eq(geminiModelDailyUsage.modelId, FAKE_MODEL_ID));
-  await pool.end();
+    .where(eq(geminiModelDailyUsage.modelId, FAKE_MODEL_ID))
+    .catch(() => {});
+  await pool.end().catch(() => {});
+  fetchTrap.restore();
 }

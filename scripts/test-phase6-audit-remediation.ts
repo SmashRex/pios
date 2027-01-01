@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import http from "node:http";
+import http2 from "node:http2";
 import https from "node:https";
 import { Agent, fetch as undiciFetch } from "undici";
 import { installNoExternalFetchTrap, isolateOfflineTestEnv } from "./offline-test-env.js";
@@ -20,11 +21,12 @@ const [
     getMissingCapabilityApprovals,
     RUNTIME_CAPABILITY_MANIFEST,
   },
-  { getRegisteredPlaybook, validateRegistry },
+  { getRegisteredPlaybook, PLAYBOOK_REGISTRY, validateRegistry },
   {
     buildDocumentSnapshot,
     clearDestructiveConfirmationsForTest,
     createDestructiveConfirmation,
+    peekDestructiveConfirmationByToken,
   },
   { clearPendingClarificationsForTest },
   { clearConversationTurnsForTest },
@@ -37,6 +39,8 @@ const [
     recordGeminiKeyAuthError,
     setGeminiKeysForTest,
   },
+  { clearMemoryUsageForTest, getRecentMemoryUsage, recordAiUsageEntry },
+  { sendResendEmail },
   { safeFetchText },
   { buildBot },
   { buildServer, evaluateWebhookStartupConfig },
@@ -54,6 +58,8 @@ const [
   import("../src/security/redact-error.js"),
   import("../src/scheduler/safe-error.js"),
   import("../src/ai/gemini-keys.js"),
+  import("../src/ai/usage-ledger.js"),
+  import("../src/email/resend-client.js"),
   import("../src/news/safe-http-fetch.js"),
   import("../src/telegram/bot.js"),
   import("../src/server.js"),
@@ -158,6 +164,13 @@ function makeAiDeleteStub(originalText: string, confidence = 0.96) {
     `Cancel the reminder unless I change my mind.`,
     `Delete document ${DOC_A} unless I change my mind.`,
     `Show me how the delete operation works for document ${DOC_A}.`,
+    `What happens if someone cancels reminder 1?`,
+    `I'm torn on whether to delete document ${DOC_A}.`,
+    `Can I delete document ${DOC_A}?`,
+    `Do I need to delete document ${DOC_A}?`,
+    `I'd probably delete document ${DOC_A}`,
+    `Delete document ${DOC_A} maybe?`,
+    `Wait, did I already delete document ${DOC_A}?`,
   ];
 
   for (const text of blockedPhrases) {
@@ -201,6 +214,7 @@ function makeAiDeleteStub(originalText: string, confidence = 0.96) {
   // Positive explicit controls & decisive override still resolve properly
   for (const explicitText of [
     `Delete document ${DOC_A}`,
+    `Can you delete document ${DOC_A}?`,
     `I am certain. Delete document ${DOC_A}.`,
     `I might delete document ${DOC_A}. Actually, delete it now.`,
   ]) {
@@ -215,6 +229,8 @@ function makeAiDeleteStub(originalText: string, confidence = 0.96) {
     assert.equal(res.intent.intent, "DELETE_DOCUMENT", `Positive control failed: ${explicitText}`);
     assert.match(res.text, /CONFIRM\s+[0-9a-f-]{36}/i, `Expected confirmation prompt for: ${explicitText}`);
   }
+  const politeCancel = resolveIntentDeterministic("Could you cancel reminder 1?");
+  assert.equal(politeCancel?.intent, "CANCEL_REMINDER");
 }
 
 // ---------------------------------------------------------------------------
@@ -371,6 +387,102 @@ function makeAiDeleteStub(originalText: string, confidence = 0.96) {
   // Registry invariant validation still passes on production registry & capability manifest
   assert.equal(validateRegistry().ok, true);
   assert.equal(RUNTIME_CAPABILITY_MANIFEST.document_delete?.destructive, true);
+  assert.equal(RUNTIME_CAPABILITY_MANIFEST.topic_watcher_delete?.destructive, true);
+  assert.equal(RUNTIME_CAPABILITY_MANIFEST.reminder_cancel?.destructive, true);
+  assert.deepEqual(
+    getMissingCapabilityApprovals(["topic_watcher_delete", "reminder_cancel"], []),
+    ["remove_topic_watch", "cancel_reminder"]
+  );
+
+  // Execute mode must fail closed when snapshotVerified !== true (even when snapshot object is valid)
+  const gUnverifiedSnapshotExec = evaluatePlaybookExecutionGate({
+    intent: "DELETE_DOCUMENT",
+    playbookEntry: docEntry,
+    loadedPlaybook: loadedDoc,
+    confirmedDestructiveAction: "delete_document",
+    confirmationContext: {
+      status: "confirmed",
+      chatId: CHAT_OWNER,
+      expectedChatId: CHAT_OWNER,
+      targetId: DOC_A,
+      expectedTargetId: DOC_A,
+      targetSnapshot: buildDocumentSnapshot(makeDocFixture())!,
+      expiresAt: new Date(Date.now() + 60_000),
+      now: new Date(),
+    },
+  });
+  assert.equal(!gUnverifiedSnapshotExec.allowed && gUnverifiedSnapshotExec.code, "approval_snapshot_mismatch");
+
+  // Pre-consume / top gate denial never consumes confirmation token
+  resetState();
+  const protectedDoc = makeDocFixture();
+  const protectedConf = await createDestructiveConfirmation({
+    chatId: CHAT_OWNER,
+    action: "delete_document",
+    targetId: protectedDoc.id,
+    targetLabel: protectedDoc.filename,
+    targetSnapshot: buildDocumentSnapshot(protectedDoc)!,
+  });
+  let deniedDeletes = 0;
+  const blockedByManifest = await handleConversationMessage(
+    { chatId: CHAT_OWNER, text: `CONFIRM ${protectedConf.token}` },
+    {
+      contextStore: makeStubChat() as never,
+      capabilityManifest: {
+        ...RUNTIME_CAPABILITY_MANIFEST,
+        document_delete: { id: "document_delete", implemented: false, destructive: true, description: "Disabled" },
+      },
+      getStoredDocumentById: async () => protectedDoc as never,
+      deleteStoredDocument: async () => {
+        deniedDeletes += 1;
+        return true;
+      },
+    }
+  );
+  assert.equal(deniedDeletes, 0);
+  assert.equal(blockedByManifest.playbookStatus, "blocked");
+  const stillPeekable = await peekDestructiveConfirmationByToken({ chatId: CHAT_OWNER, token: protectedConf.token });
+  assert.equal(stillPeekable.status, "confirmed", "Denied execution must not consume confirmation token");
+
+  // Telegram slash destructive commands (/docdelete, /watch remove, /remind cancel) obey central gate
+  const slashReplies: string[] = [];
+  const disabledRegistry = PLAYBOOK_REGISTRY.map((entry) =>
+    entry.id === "document-intelligence" ? { ...entry, requiresOwnerApprovalFor: [] } : entry
+  );
+  const slashGatedBot = buildBot({
+    token: "123456:AUDIT_TEST_TOKEN_SECRET_XYZ",
+    ownerChatId: CHAT_OWNER,
+    saveIncoming: async () => true,
+    replyAndStore: async (_ctx, text) => {
+      slashReplies.push(text);
+      return { chat: { id: CHAT_OWNER }, message_id: 9000 + slashReplies.length };
+    },
+    getStoredDocumentById: async () => protectedDoc as never,
+    playbookRegistry: disabledRegistry,
+  });
+  slashGatedBot.botInfo = {
+    id: 1,
+    is_bot: true,
+    first_name: "PIOS",
+    username: "pios_audit_bot",
+    can_join_groups: false,
+    can_read_all_group_messages: false,
+    supports_inline_queries: false,
+    can_connect_to_business: false,
+    has_main_web_app: false,
+  } as typeof slashGatedBot.botInfo;
+  await slashGatedBot.handleUpdate({
+    update_id: 77001,
+    message: {
+      message_id: 701,
+      date: Math.floor(Date.now() / 1000),
+      chat: { id: CHAT_OWNER, type: "private" },
+      from: { id: CHAT_OWNER, is_bot: false, first_name: "Owner" },
+      text: `/docdelete ${DOC_A}`,
+    },
+  } as never);
+  assert.match(slashReplies.at(-1) ?? "", /could not prepare that destructive action safely/i);
+  assert.doesNotMatch(slashReplies.at(-1) ?? "", /\/confirm\s+[0-9a-f-]{36}/i);
 
   // End-to-end confirmation consumption succeeds
   resetState();
@@ -485,6 +597,61 @@ function makeAiDeleteStub(originalText: string, confidence = 0.96) {
   } finally {
     console.error = origConsoleError;
   }
+
+  // Nested error.cause redaction + usage-ledger + resend-client redaction
+  const nestedCauseErr = new Error("outer error message", {
+    cause: new Error(
+      "postgresql://pios:NestedCauseSecret99@db.local:5432/pios Bearer nestedTokSecret AIzaSyNestedSecret1234567890"
+    ),
+  });
+  for (const r of [
+    redactSensitiveText(nestedCauseErr),
+    redactDiagnosticError(nestedCauseErr),
+    redactErrorSummary(nestedCauseErr) ?? "",
+    safeOperationalError(nestedCauseErr),
+  ]) {
+    assert.equal(r.includes("NestedCauseSecret99"), false);
+    assert.equal(r.includes("nestedTokSecret"), false);
+    assert.equal(r.includes("AIzaSyNestedSecret"), false);
+  }
+
+  clearMemoryUsageForTest();
+  await recordAiUsageEntry({
+    provider: "openrouter",
+    requestedModelId: "test/free",
+    actualModelId: null,
+    keySlot: "k1",
+    quotaPool: "p1",
+    task: "conversation",
+    costTier: "free",
+    status: "unavailable",
+    latencyMs: 5,
+    errorSummary: "https://svc.local/cb?api_key=leakQuery123 postgresql://u:leakDbPass@db/p",
+    fallbackReason: "Bearer leakBearer999",
+  });
+  const recordedUsage = getRecentMemoryUsage(1)[0]!;
+  assert.equal((recordedUsage.errorSummary ?? "").includes("leakQuery123"), false);
+  assert.equal((recordedUsage.errorSummary ?? "").includes("leakDbPass"), false);
+  assert.equal((recordedUsage.fallbackReason ?? "").includes("leakBearer999"), false);
+
+  await assert.rejects(
+    () =>
+      sendResendEmail({
+        apiKey: "re_secret_resend_key_xyz_99",
+        from: "a@b.com",
+        to: "c@d.com",
+        subject: "test",
+        text: "body",
+        idempotencyKey: "k-1",
+        maxRetries: 0,
+        fetchFn: (async () =>
+          new Response(JSON.stringify({ message: "Unauthorized re_secret_resend_key_xyz_99" }), {
+            status: 401,
+          })) as typeof fetch,
+      }),
+    (err: unknown) =>
+      err instanceof Error && !err.message.includes("re_secret_resend_key_xyz_99")
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -537,7 +704,9 @@ function makeAiDeleteStub(originalText: string, confidence = 0.96) {
     assert.throws(() => http.get("http://example.com/5"), /Unexpected outbound http request blocked/);
     assert.throws(() => https.request("https://example.com/6"), /Unexpected outbound https request blocked/);
     assert.throws(() => https.get("https://example.com/7"), /Unexpected outbound https request blocked/);
-    assert.equal(subTrap.getAttemptCount(), 8);
+    assert.throws(() => http2.connect("https://example.com/8"), /Unexpected outbound http2 connect blocked/);
+    assert.throws(() => new globalThis.WebSocket("wss://example.com/9"), /Unexpected outbound WebSocket blocked/);
+    assert.equal(subTrap.getAttemptCount(), 10);
   } finally {
     subTrap.restore();
     // Re-install the outer test trap after subTrap restores originals

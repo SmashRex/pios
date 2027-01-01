@@ -323,7 +323,7 @@ export async function peekDestructiveConfirmationByToken(params: {
       return {
         status: "expired",
         confirmation: {
-          token: params.token.trim(),
+          token: normalizedToken,
           chatId: record.chatId,
           action: record.action as DestructiveAction,
           targetId: record.targetId,
@@ -336,7 +336,7 @@ export async function peekDestructiveConfirmationByToken(params: {
     return {
       status: "confirmed",
       confirmation: {
-        token: params.token.trim(),
+        token: normalizedToken,
         chatId: record.chatId,
         action: record.action as DestructiveAction,
         targetId: record.targetId,
@@ -379,7 +379,7 @@ export async function consumeDestructiveConfirmationByToken(params: {
       return {
         status: "confirmed",
         confirmation: {
-          token: params.token.trim(),
+          token: normalizedToken,
           chatId: updated[0].chatId,
           action: updated[0].action as DestructiveAction,
           targetId: updated[0].targetId,
@@ -405,7 +405,7 @@ export async function consumeDestructiveConfirmationByToken(params: {
         return {
           status: "expired",
           confirmation: {
-            token: params.token.trim(),
+            token: normalizedToken,
             chatId: existing[0].chatId,
             action: existing[0].action as DestructiveAction,
             targetId: existing[0].targetId,
@@ -459,7 +459,7 @@ export async function consumeDestructiveConfirmation(params: {
     }
     if (record.expiresAt.getTime() <= now.getTime()) {
       return { status: "expired", confirmation: {
-        token: params.token.trim(),
+        token: normalizedToken,
         chatId: record.chatId,
         action: record.action as DestructiveAction,
         targetId: record.targetId,
@@ -470,14 +470,14 @@ export async function consumeDestructiveConfirmation(params: {
     }
     if (record.action !== params.action) {
       return { status: "wrong_action", confirmation: {
-        token: params.token.trim(), chatId: record.chatId,
+        token: normalizedToken, chatId: record.chatId,
         action: record.action as DestructiveAction, targetId: record.targetId,
         targetLabel: record.targetLabel, expiresAt: record.expiresAt, targetSnapshot: record.targetSnapshot,
       } };
     }
     if (record.targetId !== params.targetId) {
       return { status: "wrong_target", confirmation: {
-        token: params.token.trim(), chatId: record.chatId,
+        token: normalizedToken, chatId: record.chatId,
         action: record.action as DestructiveAction, targetId: record.targetId,
         targetLabel: record.targetLabel, expiresAt: record.expiresAt, targetSnapshot: record.targetSnapshot,
       } };
@@ -495,7 +495,7 @@ export async function consumeDestructiveConfirmation(params: {
       .returning();
     if (!updated[0]) return { status: "missing" };
     return { status: "confirmed", confirmation: {
-      token: params.token.trim(), chatId: record.chatId,
+      token: normalizedToken, chatId: record.chatId,
       action: record.action as DestructiveAction, targetId: record.targetId,
       targetLabel: record.targetLabel, expiresAt: record.expiresAt, targetSnapshot: record.targetSnapshot,
     } };

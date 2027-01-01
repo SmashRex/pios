@@ -53,6 +53,12 @@ import {
   buildTopicWatchSnapshot,
   createDestructiveConfirmation,
 } from "../safety/destructive-confirmations.js";
+import { redactSensitiveText } from "../security/redact-error.js";
+import type { IntentId } from "../intelligence/interaction/intent-contract.js";
+import { evaluatePlaybookExecutionGate } from "../intelligence/playbooks/capabilities.js";
+import { loadPlaybook } from "../intelligence/playbooks/loader.js";
+import { getRegisteredPlaybook, PLAYBOOK_REGISTRY } from "../intelligence/playbooks/registry.js";
+import type { PlaybookRegistryEntry } from "../intelligence/playbooks/types.js";
 
 type StoredReply = { chat: { id: number }; message_id: number };
 type ReplyAndStore = (
@@ -86,6 +92,8 @@ export type BotDependencies = {
   updateReminderSchedule?: typeof updateReminderSchedule;
   contextStore?: ContextStore;
   downloadDocument: typeof downloadTelegramFile;
+  playbookRegistry?: readonly PlaybookRegistryEntry[];
+  loadPlaybook?: typeof loadPlaybook;
 };
 
 type TelegramCommand = { name: string; args: string };
@@ -145,9 +153,50 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
     updateReminderSchedule,
     contextStore: defaultContextStore,
     downloadDocument: downloadTelegramFile,
+    playbookRegistry: PLAYBOOK_REGISTRY,
+    loadPlaybook,
     ...overrides,
   };
   const bot = new Bot(deps.token || "000000:NOT_CONFIGURED");
+
+  const gateSlashDestructivePreparation = async (params: {
+    intent: IntentId;
+    playbookId: string;
+    targetId: string;
+  }): Promise<boolean> => {
+    const registry = deps.playbookRegistry ?? PLAYBOOK_REGISTRY;
+    const loadFn = deps.loadPlaybook ?? loadPlaybook;
+    const playbookEntry = getRegisteredPlaybook(params.playbookId, registry);
+    if (!playbookEntry) {
+      console.error(
+        `[telegram] destructive gate denied (${params.intent}): playbook "${params.playbookId}" is not registered`
+      );
+      return false;
+    }
+    try {
+      const loadedPlaybook = await loadFn(params.playbookId, { registry });
+      const gate = evaluatePlaybookExecutionGate({
+        intent: params.intent,
+        playbookEntry,
+        loadedPlaybook,
+        approvalMode: "prepare_confirmation",
+        confirmationContext: { targetId: params.targetId },
+      });
+      if (!gate.allowed) {
+        console.error(
+          `[telegram] destructive gate denied (${params.intent}): ${gate.code} — ${gate.reason}`
+        );
+        return false;
+      }
+      return true;
+    } catch (error) {
+      console.error(
+        `[telegram] destructive gate error (${params.intent}):`,
+        redactSensitiveText(error, { knownSecrets: [deps.token] })
+      );
+      return false;
+    }
+  };
 
   bot.catch((err) => {
     const message = err.message || "Telegram bot update processing failed";
@@ -158,9 +207,10 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
       );
       return;
     }
-    const safeDesc = description
-      .replace(/\b\d{8,12}:[A-Za-z0-9_-]{30,}\b/g, "[REDACTED_BOT_TOKEN]")
-      .slice(0, 500);
+    const safeDesc = redactSensitiveText(description, {
+      knownSecrets: [deps.token],
+      maxLength: 500,
+    });
     console.error("[telegram] update processing failed:", safeDesc);
   });
 
@@ -286,7 +336,7 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
         }
         return sent;
       } catch (e) {
-        console.error("[brief] failed:", (e as Error).message);
+        console.error("[brief] failed:", redactSensitiveText(e, { knownSecrets: [deps.token] }));
         return deps.replyAndStore(ctx, "I couldn't build the brief right now. Please try again in a few minutes.");
       }
     }
@@ -311,7 +361,11 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
               .catch(() => {});
           }
           return sent;
-        } catch {
+        } catch (error) {
+          console.error(
+            "[telegram] /watch list failed:",
+            redactSensitiveText(error, { knownSecrets: [deps.token] })
+          );
           return deps.replyAndStore(ctx, "I couldn't read topic watches right now. Please try again later.");
         }
       }
@@ -343,6 +397,17 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
           if (!watchSnapshot) {
             return deps.replyAndStore(ctx, "That topic watch has incomplete metadata and cannot be safely removed right now.");
           }
+          const gateAllowed = await gateSlashDestructivePreparation({
+            intent: "REMOVE_TOPIC_WATCH",
+            playbookId: "topic-monitoring",
+            targetId: watcher.id,
+          });
+          if (!gateAllowed) {
+            return deps.replyAndStore(
+              ctx,
+              "I could not prepare that destructive action safely right now. No action was taken."
+            );
+          }
           const confirmation = await createDestructiveConfirmation({
             chatId: ctx.chat.id,
             action: "remove_topic_watch",
@@ -351,7 +416,11 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
             targetSnapshot: watchSnapshot,
           });
           return deps.replyAndStore(ctx, `Confirm removal of topic watch "${watcher.name}" with /confirm ${confirmation.token}`);
-        } catch {
+        } catch (error) {
+          console.error(
+            "[telegram] /watch remove failed:",
+            redactSensitiveText(error, { knownSecrets: [deps.token] })
+          );
           return deps.replyAndStore(ctx, "I couldn't remove that topic watch right now.");
         }
       }
@@ -413,6 +482,17 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
         if (!targetSnapshot) {
           return deps.replyAndStore(ctx, "I couldn't safely verify that document's metadata. No action was taken.");
         }
+        const gateAllowed = await gateSlashDestructivePreparation({
+          intent: "DELETE_DOCUMENT",
+          playbookId: "document-intelligence",
+          targetId: id,
+        });
+        if (!gateAllowed) {
+          return deps.replyAndStore(
+            ctx,
+            "I could not prepare that destructive action safely right now. No action was taken."
+          );
+        }
         const confirmation = await createDestructiveConfirmation({
           chatId: ctx.chat.id,
           action: "delete_document",
@@ -421,7 +501,11 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
           targetSnapshot,
         });
         return deps.replyAndStore(ctx, `Confirm deletion of document ${id} with /confirm ${confirmation.token}`);
-      } catch {
+      } catch (error) {
+        console.error(
+          "[telegram] /docdelete failed:",
+          redactSensitiveText(error, { knownSecrets: [deps.token] })
+        );
         return deps.replyAndStore(ctx, "I couldn't delete that document right now.");
       }
     }
@@ -474,7 +558,11 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
               .catch(() => {});
           }
           return sent;
-        } catch {
+        } catch (error) {
+          console.error(
+            "[telegram] /remind list failed:",
+            redactSensitiveText(error, { knownSecrets: [deps.token] })
+          );
           return deps.replyAndStore(ctx, "I couldn't read reminders right now. Please try again later.");
         }
       }
@@ -524,7 +612,11 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
             await ctxStore.upsert(ctx.chat.id, { lastReminderId: null, lastReminderTitle: null }).catch(() => {});
           }
           return deps.replyAndStore(ctx, completed ? `Reminder "${completed.title}" marked complete.` : "Could not complete reminder.");
-        } catch {
+        } catch (error) {
+          console.error(
+            "[telegram] /remind done failed:",
+            redactSensitiveText(error, { knownSecrets: [deps.token] })
+          );
           return deps.replyAndStore(ctx, "I couldn't complete that reminder right now. No action was taken.");
         }
       }
@@ -552,6 +644,17 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
           if (!targetSnapshot) {
             return deps.replyAndStore(ctx, "I couldn't safely verify that reminder's metadata. No action was taken.");
           }
+          const gateAllowed = await gateSlashDestructivePreparation({
+            intent: "CANCEL_REMINDER",
+            playbookId: "reminder-management",
+            targetId: found.reminder.id,
+          });
+          if (!gateAllowed) {
+            return deps.replyAndStore(
+              ctx,
+              "I could not prepare that destructive action safely right now. No action was taken."
+            );
+          }
           const confirmation = await createDestructiveConfirmation({
             chatId: ctx.chat.id,
             action: "cancel_reminder",
@@ -560,7 +663,11 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
             targetSnapshot,
           });
           return deps.replyAndStore(ctx, `Confirm cancellation of reminder "${found.reminder.title}" with /confirm ${confirmation.token}`);
-        } catch {
+        } catch (error) {
+          console.error(
+            "[telegram] /remind cancel failed:",
+            redactSensitiveText(error, { knownSecrets: [deps.token] })
+          );
           return deps.replyAndStore(ctx, "I couldn't cancel that reminder right now. No action was taken.");
         }
       }
@@ -594,7 +701,11 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
             ctx,
             `⏰ Reminder "${updated.title}" is now ${updated.status} (${formatReminderLocalTime(updated.dueAt, updated.timeZone)} ${updated.timeZone}).`
           );
-        } catch {
+        } catch (error) {
+          console.error(
+            `[telegram] /remind ${actionVerb} failed:`,
+            redactSensitiveText(error, { knownSecrets: [deps.token] })
+          );
           return deps.replyAndStore(ctx, `I couldn't ${actionVerb} that reminder right now. No action was taken.`);
         }
       }
@@ -650,7 +761,11 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
             ctx,
             `**⏰ Reminder Updated**\n\n**${updated.title}**\nDue: ${formatReminderLocalTime(updated.dueAt, updated.timeZone)} (${updated.timeZone})\nStatus: ${updated.status}`
           );
-        } catch {
+        } catch (error) {
+          console.error(
+            "[telegram] /remind update failed:",
+            redactSensitiveText(error, { knownSecrets: [deps.token] })
+          );
           return deps.replyAndStore(ctx, "I couldn't update that reminder right now. No action was taken.");
         }
       }
@@ -676,7 +791,11 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
           ctx,
           `⏰ Reminder saved: **${saved.title}**\nDue: ${formatReminderLocalTime(saved.dueAt, saved.timeZone)} (${saved.timeZone})${saved.recurrence !== "none" ? `\nRepeats: ${saved.recurrence}` : ""}`
         );
-      } catch {
+      } catch (error) {
+        console.error(
+          "[telegram] /remind create failed:",
+          redactSensitiveText(error, { knownSecrets: [deps.token] })
+        );
         return deps.replyAndStore(ctx, "I couldn't save that reminder right now. Please try again later.");
       }
     }
@@ -755,7 +874,8 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
       return sent;
     } catch (error) {
       console.error(
-        `[documents] upload failed: ${error instanceof Error ? error.name : "unknown error"}`
+        "[documents] upload failed:",
+        redactSensitiveText(error, { knownSecrets: [deps.token] })
       );
       return deps.replyAndStore(
         ctx,

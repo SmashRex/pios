@@ -20,8 +20,122 @@ const isPlaceholder = (value: string): boolean => {
   return false;
 };
 
-const sanitizeOptional = (value: unknown) =>
-  typeof value === "string" && isPlaceholder(value) ? undefined : value;
+const sanitizeOptional = (value: unknown) => {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  return isPlaceholder(trimmed) ? undefined : trimmed;
+};
+
+const TELEGRAM_TOKEN_FORMAT_RE = /^\d{5,}:[A-Za-z0-9_-]{8,}$/;
+const TELEGRAM_PRODUCTION_TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{20,}$/;
+const SIMPLE_EMAIL_RE = /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/;
+const DISPLAY_NAME_EMAIL_RE = /^[^<>]+<\s*([^\s<>@]+@[^\s<>@]+\.[^\s<>@]+)\s*>$/;
+
+export function extractEmailAddress(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (SIMPLE_EMAIL_RE.test(trimmed)) return trimmed;
+  const displayMatch = DISPLAY_NAME_EMAIL_RE.exec(trimmed);
+  return displayMatch ? displayMatch[1]!.trim() : null;
+}
+
+export function validateTelegramTokenFormat(token: string | null | undefined): {
+  valid: boolean;
+  looksProductionLength: boolean;
+  reason: string | null;
+} {
+  if (typeof token !== "string" || !token.trim()) {
+    return {
+      valid: false,
+      looksProductionLength: false,
+      reason: "TELEGRAM_BOT_TOKEN is not configured",
+    };
+  }
+  const trimmed = token.trim();
+  if (trimmed === "000000:NOT_CONFIGURED") {
+    return {
+      valid: false,
+      looksProductionLength: false,
+      reason: "TELEGRAM_BOT_TOKEN uses an inactive placeholder value",
+    };
+  }
+  if (/\s/.test(trimmed)) {
+    return {
+      valid: false,
+      looksProductionLength: false,
+      reason: "TELEGRAM_BOT_TOKEN contains unexpected whitespace",
+    };
+  }
+  if (!TELEGRAM_TOKEN_FORMAT_RE.test(trimmed)) {
+    return {
+      valid: false,
+      looksProductionLength: false,
+      reason: "TELEGRAM_BOT_TOKEN does not match expected <bot_id>:<secret> format",
+    };
+  }
+  return {
+    valid: true,
+    looksProductionLength: TELEGRAM_PRODUCTION_TOKEN_RE.test(trimmed),
+    reason: null,
+  };
+}
+
+export function validateResendConfiguration(params: {
+  apiKey?: string | null;
+  from?: string | null;
+  to?: string | null;
+}): {
+  configured: boolean;
+  valid: boolean;
+  issues: string[];
+  warnings: string[];
+} {
+  const apiKey = typeof params.apiKey === "string" ? params.apiKey.trim() : "";
+  const from = typeof params.from === "string" ? params.from.trim() : "";
+  const to = typeof params.to === "string" ? params.to.trim() : "";
+  const anyPresent = Boolean(apiKey || from || to);
+  const allPresent = Boolean(apiKey && from && to);
+  const issues: string[] = [];
+  const warnings: string[] = [];
+
+  if (!anyPresent) {
+    return { configured: false, valid: false, issues: [], warnings: [] };
+  }
+  if (!allPresent) {
+    issues.push("RESEND_API_KEY, RESEND_FROM, and RESEND_TO must all be set together");
+  }
+  if (apiKey) {
+    if (/^bearer\s+/i.test(apiKey)) {
+      issues.push("RESEND_API_KEY must not include a leading 'Bearer ' prefix (causes HTTP 401)");
+    } else if (/[\s\r\n]/.test(apiKey)) {
+      issues.push("RESEND_API_KEY contains whitespace or line breaks");
+    } else if (!apiKey.startsWith("re_")) {
+      issues.push("RESEND_API_KEY does not start with expected 're_' Resend key prefix");
+    } else if (apiKey.length < 16) {
+      warnings.push("RESEND_API_KEY is shorter than a standard Resend API key");
+    }
+  }
+  if (from) {
+    const parsedFrom = extractEmailAddress(from);
+    if (!parsedFrom) {
+      issues.push("RESEND_FROM must be a valid email address or 'Display Name <email@domain>'");
+    } else if (/@resend\.dev$/i.test(parsedFrom) && to && parsedFrom.toLowerCase() !== to.toLowerCase()) {
+      warnings.push(
+        "RESEND_FROM uses resend.dev sandbox sender; Resend restricts delivery unless domain is verified"
+      );
+    }
+  }
+  if (to && !SIMPLE_EMAIL_RE.test(to)) {
+    issues.push("RESEND_TO must be a valid email address");
+  }
+
+  return {
+    configured: allPresent,
+    valid: allPresent && issues.length === 0,
+    issues,
+    warnings,
+  };
+}
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
@@ -132,18 +246,31 @@ const geminiKeySlot2 = raw.GEMINI_API_KEY_2 ?? "";
 const geminiKeySlot3 = raw.GEMINI_API_KEY_1 ?? "";
 const geminiKeySlot4 = raw.GEMINI_API_KEY_3 ?? "";
 
+const telegramTokenCheck = validateTelegramTokenFormat(raw.TELEGRAM_BOT_TOKEN);
+export const telegramConfigurationIssue =
+  raw.TELEGRAM_BOT_TOKEN && !telegramTokenCheck.valid
+    ? telegramTokenCheck.reason
+    : null;
+if (telegramConfigurationIssue) {
+  console.error(`[config] ${telegramConfigurationIssue}; Telegram integration disabled.`);
+}
+
+export const resendConfigurationStatus = validateResendConfiguration({
+  apiKey: raw.RESEND_API_KEY,
+  from: raw.RESEND_FROM,
+  to: raw.RESEND_TO,
+});
+
 export const isDatabaseConfigured = Boolean(effectiveDatabaseUrl);
 export const isTelegramConfigured = Boolean(
-  raw.TELEGRAM_BOT_TOKEN && raw.TELEGRAM_OWNER_CHAT_ID1 !== undefined
+  telegramTokenCheck.valid && raw.TELEGRAM_OWNER_CHAT_ID1 !== undefined
 );
 export const isGeminiConfigured = Boolean(
   geminiKeySlot1 || geminiKeySlot2 || geminiKeySlot3 || geminiKeySlot4
 );
 export const isOpenRouterConfigured = Boolean(raw.OPENROUTER_API_KEY);
 export const isAnyAiConfigured = isGeminiConfigured || isOpenRouterConfigured;
-export const isEmailConfigured = Boolean(
-  raw.RESEND_API_KEY && raw.RESEND_FROM && raw.RESEND_TO
-);
+export const isEmailConfigured = resendConfigurationStatus.configured;
 export const isPlaygroundEnabled =
   raw.PLAYGROUND_ENABLED ?? raw.NODE_ENV !== "production";
 
@@ -153,7 +280,7 @@ void _ignoredGenericGeminiKey;
 export const config = {
   ...activeRaw,
   DATABASE_URL: effectiveDatabaseUrl,
-  TELEGRAM_BOT_TOKEN: raw.TELEGRAM_BOT_TOKEN ?? "",
+  TELEGRAM_BOT_TOKEN: telegramTokenCheck.valid ? (raw.TELEGRAM_BOT_TOKEN ?? "") : "",
   TELEGRAM_OWNER_CHAT_ID1: raw.TELEGRAM_OWNER_CHAT_ID1 ?? 0,
   TELEGRAM_WEBHOOK_SECRET: raw.TELEGRAM_WEBHOOK_SECRET ?? "",
   GEMINI_API_KEY1: geminiKeySlot1,

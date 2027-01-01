@@ -365,6 +365,78 @@ try {
     assert.equal(replies.at(-1), "I couldn't save that reminder right now. Please try again later.");
   });
 
+  await test("slash destructive commands (/watch remove, /docdelete, /remind cancel) fail closed when central gate denies", async () => {
+    const gatedReplies: string[] = [];
+    const { PLAYBOOK_REGISTRY } = await import("../src/intelligence/playbooks/registry.js");
+    const gatedRegistry = PLAYBOOK_REGISTRY.map((entry) => ({
+      ...entry,
+      requiresOwnerApprovalFor: [],
+    }));
+    const gatedBot = buildBot({
+      token: "123456:TEST_TOKEN",
+      ownerChatId: OWNER_CHAT_ID,
+      saveIncoming: async () => true,
+      replyAndStore: async (ctx, text) => {
+        gatedReplies.push(text);
+        return { chat: { id: ctx.chat?.id ?? OWNER_CHAT_ID }, message_id: 70_000 + gatedReplies.length };
+      },
+      listTopicWatchers: async () => [
+        { id: randomUUID(), name: "AI Watch", keywords: ["ai"], enabled: true, createdAt: new Date() },
+      ],
+      getStoredDocumentById: async (id) => ({
+        id,
+        chatId: OWNER_CHAT_ID,
+        filename: "test.pdf",
+        mimeType: "application/pdf",
+        sha256: "deadbeef",
+        sizeBytes: 42,
+        status: "ready" as const,
+        extractedText: "text",
+        summary: "sum",
+        pageCount: 1,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
+      findReminderByReference: async () => ({
+        status: "resolved" as const,
+        reminder: {
+          id: randomUUID(),
+          chatId: OWNER_CHAT_ID,
+          title: "Pay rent",
+          notes: null,
+          dueAt: new Date("2027-02-01T09:00:00.000Z"),
+          timeZone: "Africa/Lagos",
+          status: "pending" as const,
+          recurrence: "none" as const,
+          urgency: "normal" as const,
+          notifyVia: "telegram" as const,
+          nextNotifyAt: null,
+          lastNotifiedAt: null,
+          completedAt: null,
+          cancelledAt: null,
+          deliveryAttempts: 0,
+          lastError: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      }),
+      playbookRegistry: gatedRegistry,
+    });
+    gatedBot.botInfo = bot.botInfo;
+
+    await gatedBot.handleUpdate(update(27, OWNER_CHAT_ID, "/watch remove AI Watch"));
+    assert.match(gatedReplies.at(-1) ?? "", /could not prepare that destructive action safely/i);
+    assert.doesNotMatch(gatedReplies.at(-1) ?? "", /\/confirm\s+[0-9a-f-]{36}/i);
+
+    await gatedBot.handleUpdate(update(28, OWNER_CHAT_ID, `/docdelete ${randomUUID()}`));
+    assert.match(gatedReplies.at(-1) ?? "", /could not prepare that destructive action safely/i);
+    assert.doesNotMatch(gatedReplies.at(-1) ?? "", /\/confirm\s+[0-9a-f-]{36}/i);
+
+    await gatedBot.handleUpdate(update(29, OWNER_CHAT_ID, "/remind cancel 1"));
+    assert.match(gatedReplies.at(-1) ?? "", /could not prepare that destructive action safely/i);
+    assert.doesNotMatch(gatedReplies.at(-1) ?? "", /\/confirm\s+[0-9a-f-]{36}/i);
+  });
+
   assert.equal(fetchTrap.getAttemptCount(), 0, "Expected 0 outbound fetch attempts");
   console.log(`\n${passed} Telegram command-routing tests passed (0 outbound HTTP requests)`);
 } catch (error) {

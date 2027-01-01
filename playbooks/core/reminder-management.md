@@ -12,6 +12,7 @@ intents:
   - CANCEL_REMINDER
 requiredCapabilities:
   - reminder_store
+  - reminder_cancel
   - scheduler_delivery
   - telegram_reply
 toolboxAssets:

@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { newsSources } from "../db/schema.js";
 import { checkSource, type CheckResult } from "./check-one-source.js";
+import { redactSensitiveText } from "../security/redact-error.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -33,7 +34,7 @@ export async function checkDueSources(options: { force?: boolean } = {}): Promis
         found: 0,
         added: 0,
         changed: 0,
-        note: `unexpected error: ${(e as Error).message.slice(0, 120)}`,
+        note: `unexpected error: ${redactSensitiveText(e, { maxLength: 120 })}`,
       });
     }
   }

@@ -1,6 +1,7 @@
 import { XMLParser } from "fast-xml-parser";
 import { htmlToPlainText } from "../../news/feed-item-cleanup.js";
 import { safeFetchText, validateHttpUrl, type SafeFetchDependencies } from "../../news/safe-http-fetch.js";
+import { redactSensitiveText } from "../../security/redact-error.js";
 
 export type LiveSearchResult = {
   title: string;
@@ -94,7 +95,7 @@ export class ArxivLiveSearchProvider implements LiveSearchProvider {
         providerId: this.id,
         available: true,
         results: [],
-        error: err instanceof Error ? err.message : "arXiv query failed",
+        error: err instanceof Error ? redactSensitiveText(err, { maxLength: 200 }) : "arXiv query failed",
       };
     }
   }
@@ -184,7 +185,7 @@ export class CrossrefLiveSearchProvider implements LiveSearchProvider {
         providerId: this.id,
         available: true,
         results: [],
-        error: err instanceof Error ? err.message : "Crossref query failed",
+        error: err instanceof Error ? redactSensitiveText(err, { maxLength: 200 }) : "Crossref query failed",
       };
     }
   }

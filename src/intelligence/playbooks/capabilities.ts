@@ -4,6 +4,7 @@ import type { LoadedPlaybook, PlaybookRegistryEntry } from "./types.js";
 export type RuntimeCapabilitySpec = {
   id: string;
   implemented: boolean;
+  destructive?: boolean;
   description: string;
 };
 
@@ -25,16 +26,18 @@ export const RUNTIME_CAPABILITY_MANIFEST: Readonly<Record<string, RuntimeCapabil
   safe_article_fetch: { id: "safe_article_fetch", implemented: true, description: "SSRF-protected article fetching" },
 
   // Topic monitoring
-  topic_watcher_store: { id: "topic_watcher_store", implemented: true, description: "Persist and delete owner topic watches" },
+  topic_watcher_store: { id: "topic_watcher_store", implemented: true, description: "Persist and list owner topic watches" },
+  topic_watcher_delete: { id: "topic_watcher_delete", implemented: true, destructive: true, description: "Confirmed owner topic watch removal" },
   keyword_matching: { id: "keyword_matching", implemented: true, description: "Normalized keyword matching on stored items" },
 
   // Document intelligence
   document_store: { id: "document_store", implemented: true, description: "Store uploaded owner documents" },
   document_search: { id: "document_search", implemented: true, description: "Search and excerpt stored owner documents" },
-  document_delete: { id: "document_delete", implemented: true, description: "Confirmed owner document deletion" },
+  document_delete: { id: "document_delete", implemented: true, destructive: true, description: "Confirmed owner document deletion" },
 
   // Reminder management
-  reminder_store: { id: "reminder_store", implemented: true, description: "Persist, update, complete, and cancel reminders" },
+  reminder_store: { id: "reminder_store", implemented: true, description: "Persist, list, update, and complete reminders" },
+  reminder_cancel: { id: "reminder_cancel", implemented: true, destructive: true, description: "Confirmed owner reminder cancellation" },
   scheduler_delivery: { id: "scheduler_delivery", implemented: true, description: "Idempotent scheduled reminder delivery" },
 
   // Planned / unimplemented capabilities (tracked explicitly so active playbooks cannot claim them)
@@ -60,8 +63,28 @@ export const DESTRUCTIVE_INTENT_APPROVAL_MAP: Readonly<Partial<Record<IntentId, 
   REMOVE_TOPIC_WATCH: "remove_topic_watch",
 };
 
+export const DESTRUCTIVE_CAPABILITY_APPROVAL_MAP: Readonly<Record<string, string>> = {
+  document_delete: "delete_document",
+  reminder_cancel: "cancel_reminder",
+  topic_watcher_delete: "remove_topic_watch",
+};
+
 export function getRequiredApprovalForIntent(intent: IntentId): string | null {
   return DESTRUCTIVE_INTENT_APPROVAL_MAP[intent] ?? null;
+}
+
+export function getMissingCapabilityApprovals(
+  requiredCapabilities: readonly string[],
+  declaredApprovals: readonly string[]
+): string[] {
+  const missing: string[] = [];
+  for (const cap of requiredCapabilities) {
+    const required = DESTRUCTIVE_CAPABILITY_APPROVAL_MAP[cap];
+    if (required && !declaredApprovals.includes(required) && !missing.includes(required)) {
+      missing.push(required);
+    }
+  }
+  return missing;
 }
 
 export type CapabilityCheckResult = {
@@ -88,6 +111,23 @@ export function verifyPlaybookCapabilities(
   };
 }
 
+export type ApprovalEvaluationMode =
+  | "execute"
+  | "validate_confirmation"
+  | "prepare_confirmation";
+
+export type ConfirmationGateContext = {
+  status?: string | null;
+  chatId?: number | null;
+  expectedChatId?: number | null;
+  targetId?: string | null;
+  expectedTargetId?: string | null;
+  targetSnapshot?: Record<string, unknown> | null;
+  snapshotVerified?: boolean;
+  expiresAt?: Date | null;
+  now?: Date;
+};
+
 export type PlaybookExecutionGateResult =
   | {
       allowed: true;
@@ -96,6 +136,7 @@ export type PlaybookExecutionGateResult =
         required: string | null;
         declared: boolean;
         confirmed: boolean;
+        mode: ApprovalEvaluationMode;
       };
       frontmatterValidated: true;
       validatedAssets: string[];
@@ -108,13 +149,21 @@ export type PlaybookExecutionGateResult =
         | "intent_not_supported"
         | "capability_unavailable"
         | "approval_undeclared"
-        | "approval_mismatch";
+        | "approval_mismatch"
+        | "approval_required"
+        | "approval_invalid"
+        | "approval_wrong_owner"
+        | "approval_wrong_target"
+        | "approval_expired"
+        | "approval_snapshot_invalid"
+        | "approval_snapshot_mismatch";
       reason: string;
       capabilityCheck: CapabilityCheckResult;
       approvalCheck: {
         required: string | null;
         declared: boolean;
         confirmed: boolean;
+        mode: ApprovalEvaluationMode;
       };
     };
 
@@ -128,23 +177,42 @@ export function evaluatePlaybookExecutionGate(params: {
   playbookEntry: PlaybookRegistryEntry;
   loadedPlaybook: LoadedPlaybook | null;
   confirmedDestructiveAction?: string | null;
+  confirmationContext?: ConfirmationGateContext | null;
+  approvalMode?: ApprovalEvaluationMode;
   capabilityManifest?: Readonly<Record<string, RuntimeCapabilitySpec>>;
 }): PlaybookExecutionGateResult {
+  const mode: ApprovalEvaluationMode = params.approvalMode ?? "execute";
   const capabilityCheck = verifyPlaybookCapabilities(
     params.playbookEntry.requiredCapabilities,
     params.capabilityManifest
   );
   const requiredApproval = getRequiredApprovalForIntent(params.intent);
+  const missingCapabilityApprovals = getMissingCapabilityApprovals(
+    params.playbookEntry.requiredCapabilities,
+    params.playbookEntry.requiresOwnerApprovalFor
+  );
+  const frontmatterDeclaredApprovals = params.loadedPlaybook?.frontmatter?.requiresOwnerApprovalFor;
+  const missingFrontmatterApprovals = Array.isArray(frontmatterDeclaredApprovals)
+    ? getMissingCapabilityApprovals(
+        params.playbookEntry.requiredCapabilities,
+        frontmatterDeclaredApprovals
+      )
+    : [];
   const declaredApproval = requiredApproval
-    ? params.playbookEntry.requiresOwnerApprovalFor.includes(requiredApproval)
-    : false;
+    ? params.playbookEntry.requiresOwnerApprovalFor.includes(requiredApproval) &&
+      (!Array.isArray(frontmatterDeclaredApprovals) ||
+        frontmatterDeclaredApprovals.includes(requiredApproval))
+    : missingCapabilityApprovals.length === 0 && missingFrontmatterApprovals.length === 0;
   const confirmed = Boolean(
-    requiredApproval && params.confirmedDestructiveAction === requiredApproval
+    requiredApproval &&
+      params.confirmedDestructiveAction === requiredApproval &&
+      params.confirmationContext?.status === "confirmed"
   );
   const approvalCheck = {
     required: requiredApproval,
     declared: declaredApproval,
     confirmed,
+    mode,
   };
 
   if (
@@ -197,6 +265,17 @@ export function evaluatePlaybookExecutionGate(params: {
     };
   }
 
+  if (missingCapabilityApprovals.length > 0 || missingFrontmatterApprovals.length > 0) {
+    const missingAction = missingCapabilityApprovals[0] ?? missingFrontmatterApprovals[0];
+    return {
+      allowed: false,
+      code: "approval_undeclared",
+      reason: `Playbook "${params.playbookEntry.id}" uses destructive capability without declaring owner approval "${missingAction}"`,
+      capabilityCheck,
+      approvalCheck,
+    };
+  }
+
   if (requiredApproval && !declaredApproval) {
     return {
       allowed: false,
@@ -219,6 +298,114 @@ export function evaluatePlaybookExecutionGate(params: {
       capabilityCheck,
       approvalCheck,
     };
+  }
+
+  if (requiredApproval && mode !== "prepare_confirmation") {
+    if (params.confirmedDestructiveAction !== requiredApproval) {
+      return {
+        allowed: false,
+        code: "approval_required",
+        reason: `Explicit owner confirmation is required for "${requiredApproval}"`,
+        capabilityCheck,
+        approvalCheck,
+      };
+    }
+
+    const ctx = params.confirmationContext;
+    if (!ctx) {
+      return {
+        allowed: false,
+        code: "approval_required",
+        reason: `Confirmation context is missing for "${requiredApproval}"`,
+        capabilityCheck,
+        approvalCheck,
+      };
+    }
+
+    if (ctx.status !== "confirmed") {
+      return {
+        allowed: false,
+        code: "approval_invalid",
+        reason: `Confirmation status "${String(ctx.status ?? "missing")}" is not valid for "${requiredApproval}"`,
+        capabilityCheck,
+        approvalCheck,
+      };
+    }
+
+    if (
+      typeof ctx.chatId !== "number" ||
+      typeof ctx.expectedChatId !== "number" ||
+      ctx.chatId !== ctx.expectedChatId
+    ) {
+      return {
+        allowed: false,
+        code: "approval_wrong_owner",
+        reason: `Confirmation owner chat mismatch for "${requiredApproval}"`,
+        capabilityCheck,
+        approvalCheck,
+      };
+    }
+
+    if (
+      typeof ctx.targetId !== "string" ||
+      !ctx.targetId.trim() ||
+      typeof ctx.expectedTargetId !== "string" ||
+      !ctx.expectedTargetId.trim() ||
+      ctx.targetId !== ctx.expectedTargetId
+    ) {
+      return {
+        allowed: false,
+        code: "approval_wrong_target",
+        reason: `Confirmation target mismatch for "${requiredApproval}"`,
+        capabilityCheck,
+        approvalCheck,
+      };
+    }
+
+    const now = ctx.now ?? new Date();
+    if (!(ctx.expiresAt instanceof Date) || Number.isNaN(ctx.expiresAt.getTime())) {
+      return {
+        allowed: false,
+        code: "approval_invalid",
+        reason: `Confirmation expiration is invalid for "${requiredApproval}"`,
+        capabilityCheck,
+        approvalCheck,
+      };
+    }
+    if (ctx.expiresAt.getTime() <= now.getTime()) {
+      return {
+        allowed: false,
+        code: "approval_expired",
+        reason: `Confirmation expired before execution for "${requiredApproval}"`,
+        capabilityCheck,
+        approvalCheck,
+      };
+    }
+
+    if (
+      !ctx.targetSnapshot ||
+      typeof ctx.targetSnapshot !== "object" ||
+      Array.isArray(ctx.targetSnapshot) ||
+      Object.keys(ctx.targetSnapshot).length === 0
+    ) {
+      return {
+        allowed: false,
+        code: "approval_snapshot_invalid",
+        reason: `Confirmation target snapshot is missing or empty for "${requiredApproval}"`,
+        capabilityCheck,
+        approvalCheck,
+      };
+    }
+
+    if (ctx.snapshotVerified === false || (mode === "execute" && ctx.snapshotVerified !== true)) {
+      return {
+        allowed: false,
+        code: "approval_snapshot_mismatch",
+        reason: `Confirmed target snapshot could not be verified for "${requiredApproval}"`,
+        capabilityCheck,
+        approvalCheck,
+      };
+    }
   }
 
   return {

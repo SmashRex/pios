@@ -17,6 +17,7 @@ import {
   type WeeklyDigestStory,
 } from "./email-templates.js";
 import { ResendError, sendResendEmail, type ResendEmailOptions, type ResendSendResult } from "./resend-client.js";
+import { redactSensitiveText } from "../security/redact-error.js";
 
 export type EmailPreferencesRecord = {
   ownerKey: string;
@@ -36,6 +37,7 @@ export type SendTrackedEmailResult = {
   providerMessageId: string | null;
   httpStatus: number | null;
   deduplicated: boolean;
+  retryable?: boolean;
   error: string | null;
 };
 
@@ -135,6 +137,7 @@ export async function sendTrackedEmail(
       providerMessageId: null,
       httpStatus: null,
       deduplicated: false,
+      retryable: false,
       error: "Email settings (RESEND_API_KEY, RESEND_FROM, RESEND_TO) are not configured",
     };
   }
@@ -146,6 +149,7 @@ export async function sendTrackedEmail(
       providerMessageId: null,
       httpStatus: null,
       deduplicated: false,
+      retryable: false,
       error: `Email category "${options.category}" is disabled in email preferences`,
     };
   }
@@ -164,6 +168,7 @@ export async function sendTrackedEmail(
         providerMessageId: prior.providerMessageId,
         httpStatus: prior.httpStatus,
         deduplicated: true,
+        retryable: false,
         error: null,
       };
     }
@@ -214,12 +219,17 @@ export async function sendTrackedEmail(
       providerMessageId: result.providerMessageId,
       httpStatus: result.httpStatus,
       deduplicated: false,
+      retryable: false,
       error: null,
     };
   } catch (err) {
     const httpStatus = err instanceof ResendError ? err.httpStatus : null;
     const attempts = err instanceof ResendError ? err.attempts : 1;
-    const message = err instanceof Error ? err.message.slice(0, 300) : "Email send failed";
+    const retryable = err instanceof ResendError ? err.retryable : true;
+    const message =
+      err instanceof Error
+        ? redactSensitiveText(err, { maxLength: 300, knownSecrets: [apiKey] })
+        : "Email send failed";
     if (persist) {
       await db
         .update(emailDeliveries)
@@ -237,6 +247,7 @@ export async function sendTrackedEmail(
       providerMessageId: null,
       httpStatus,
       deduplicated: false,
+      retryable,
       error: message,
     };
   }

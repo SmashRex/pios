@@ -1,5 +1,6 @@
 import { intentIdSchema, type IntentId } from "../interaction/intent-contract.js";
 import {
+  getMissingCapabilityApprovals,
   getRequiredApprovalForIntent,
   RUNTIME_CAPABILITY_MANIFEST,
   type RuntimeCapabilitySpec,
@@ -71,7 +72,7 @@ export const PLAYBOOK_REGISTRY: readonly PlaybookRegistryEntry[] = [
     description: "Monitors selected topics and reports relevant new developments.",
     relativePath: "intelligence/topic-monitoring.md",
     intents: ["LIST_TOPIC_WATCHES", "CREATE_TOPIC_WATCH", "REMOVE_TOPIC_WATCH"],
-    requiredCapabilities: ["topic_watcher_store", "keyword_matching"],
+    requiredCapabilities: ["topic_watcher_store", "topic_watcher_delete", "keyword_matching"],
     toolboxAssetIds: ["news-source-evaluation", "quality-gate-checklist"],
     qualityCheckIds: ["watch_persistence_verified", "literal_matching_boundary"],
     requiresOwnerApprovalFor: ["delete_watch_if_ambiguous", "remove_topic_watch"],
@@ -145,7 +146,7 @@ export const PLAYBOOK_REGISTRY: readonly PlaybookRegistryEntry[] = [
       "COMPLETE_REMINDER",
       "CANCEL_REMINDER",
     ],
-    requiredCapabilities: ["reminder_store", "scheduler_delivery", "telegram_reply"],
+    requiredCapabilities: ["reminder_store", "reminder_cancel", "scheduler_delivery", "telegram_reply"],
     toolboxAssetIds: ["quality-gate-checklist"],
     qualityCheckIds: ["reminder_persistence_verified", "reminder_schedule_verified"],
     requiresOwnerApprovalFor: ["cancel_reminder"],
@@ -341,6 +342,15 @@ export function validateRegistry(
             `Active playbook "${entry.id}" requires unimplemented/unknown capability "${cap}"`
           );
         }
+      }
+      const missingCapApprovals = getMissingCapabilityApprovals(
+        entry.requiredCapabilities,
+        entry.requiresOwnerApprovalFor
+      );
+      for (const missingApproval of missingCapApprovals) {
+        errors.push(
+          `Active playbook "${entry.id}" declares destructive capability without requiresOwnerApprovalFor "${missingApproval}"`
+        );
       }
       for (const intent of entry.intents) {
         const requiredApproval = getRequiredApprovalForIntent(intent);

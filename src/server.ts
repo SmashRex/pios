@@ -10,12 +10,43 @@ import {
   isOpenRouterConfigured,
   isPlaygroundEnabled,
   isTelegramConfigured,
+  resendConfigurationStatus,
+  telegramConfigurationIssue,
 } from "./config.js";
 import { getSharedQuotaPoolSummary } from "./ai/gemini-keys.js";
 import { db } from "./db/client.js";
+import { sharedRuntimeStatus, type RuntimeStatusTracker } from "./health/runtime-status.js";
 import { registerPlaygroundRoutes } from "./playground/playground-routes.js";
+import { redactSensitiveText } from "./security/redact-error.js";
 
-export function buildServer(bot: Bot) {
+export function evaluateWebhookStartupConfig(params: {
+  telegramMode: "polling" | "webhook";
+  telegramConfigured: boolean;
+  webhookSecret: string;
+}): {
+  mode: "polling" | "webhook";
+  enabled: boolean;
+  warning: string | null;
+} {
+  if (params.telegramMode !== "webhook") {
+    return { mode: "polling", enabled: false, warning: null };
+  }
+  if (!params.telegramConfigured || !params.webhookSecret.trim()) {
+    return {
+      mode: "webhook",
+      enabled: false,
+      warning:
+        "TELEGRAM_MODE=webhook is set without TELEGRAM_BOT_TOKEN and/or TELEGRAM_WEBHOOK_SECRET; /webhooks/telegram disabled.",
+    };
+  }
+  return { mode: "webhook", enabled: true, warning: null };
+}
+
+export function buildServer(
+  bot: Bot,
+  options: { runtimeStatus?: RuntimeStatusTracker } = {}
+) {
+  const runtimeStatus = options.runtimeStatus ?? sharedRuntimeStatus;
   const app = Fastify({
     logger:
       config.NODE_ENV === "development"
@@ -24,25 +55,46 @@ export function buildServer(bot: Bot) {
   });
 
   app.get("/", async () => {
+    const snapshot = runtimeStatus.getSnapshot();
     return {
       service: "Personal Intelligence OS",
-      status: "ok",
-      uptime: process.uptime(),
+      status: snapshot.status,
+      ready: snapshot.ready,
+      uptime: snapshot.uptimeSeconds,
+      degradedReasons: snapshot.degradedReasons,
       telegramMode: config.TELEGRAM_MODE,
       integrations: {
         database: isDatabaseConfigured ? "configured" : "mocked",
-        telegram: isTelegramConfigured ? "configured" : "not_configured",
+        telegram: isTelegramConfigured
+          ? "configured"
+          : telegramConfigurationIssue
+            ? "invalid_config"
+            : "not_configured",
         gemini: isGeminiConfigured ? "configured" : "not_configured",
         geminiKeySlotsConfigured: getSharedQuotaPoolSummary().configuredCount,
         openrouter: isOpenRouterConfigured ? "configured" : "not_configured",
         playground: isPlaygroundEnabled ? "enabled" : "disabled",
-        email: isEmailConfigured ? "configured" : "not_configured",
+        email: isEmailConfigured
+          ? resendConfigurationStatus.valid
+            ? "configured"
+            : "invalid_config"
+          : "not_configured",
       },
+      runtime: snapshot.checks,
     };
   });
 
-  app.get("/health", async () => {
-    return { status: "ok", uptime: process.uptime() };
+  app.get("/health", async (_request, reply) => {
+    const snapshot = runtimeStatus.getSnapshot();
+    const statusCode = snapshot.ready ? 200 : 503;
+    return reply.code(statusCode).send({
+      status: snapshot.status,
+      ready: snapshot.ready,
+      uptime: snapshot.uptimeSeconds,
+      degradedReasons: snapshot.degradedReasons,
+      checks: snapshot.checks,
+      unhandledErrorCount: snapshot.unhandledErrorCount,
+    });
   });
 
   app.get("/health/db", async (request, reply) => {
@@ -62,16 +114,28 @@ export function buildServer(bot: Bot) {
       };
     } catch (err) {
       const cause = (err as { cause?: { code?: string; message?: string } }).cause;
-      request.log.error({ code: cause?.code, cause: cause?.message }, "db health check failed");
-      return reply.code(500).send({
+      request.log.error(
+        { code: cause?.code, cause: redactSensitiveText(cause ?? err) },
+        "db health check failed"
+      );
+      return reply.code(503).send({
         status: "error",
         message: "Database health check failed",
       });
     }
   });
 
-   // Telegram delivers updates here in production.
-  if (config.TELEGRAM_MODE === "webhook" && isTelegramConfigured && config.TELEGRAM_WEBHOOK_SECRET) {
+  // Telegram delivers updates here in production.
+  const webhookConfig = evaluateWebhookStartupConfig({
+    telegramMode: config.TELEGRAM_MODE,
+    telegramConfigured: isTelegramConfigured,
+    webhookSecret: config.TELEGRAM_WEBHOOK_SECRET,
+  });
+  if (webhookConfig.warning) {
+    console.warn(webhookConfig.warning);
+    runtimeStatus.setTelegramStatus("error", webhookConfig.warning);
+  }
+  if (webhookConfig.enabled) {
     app.post(
       "/webhooks/telegram",
       webhookCallback(bot, "fastify", {

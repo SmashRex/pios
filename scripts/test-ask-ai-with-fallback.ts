@@ -1,11 +1,23 @@
 import { inArray } from "drizzle-orm";
-import { db, pool } from "../src/db/client.js";
-import { geminiModelDailyUsage } from "../src/db/schema.js";
-import { ModelRateLimitedError, type AiProvider } from "../src/ai/ai-provider.js";
-import {
-  AllModelsUnavailableError,
-  askAiWithFallback,
-} from "../src/ai/ask-ai-with-fallback.js";
+import { installNoExternalFetchTrap } from "./offline-test-env.js";
+import { assertDisposableTestDatabase, prepareIsolatedDbEnv } from "./test-db-guard.js";
+import type { AiProvider } from "../src/ai/ai-provider.js";
+
+const allowLive = process.argv.includes("--live") || process.env.PIOS_ALLOW_LIVE_TESTS === "true";
+const fetchTrap = allowLive ? null : installNoExternalFetchTrap("test-ask-ai-with-fallback");
+prepareIsolatedDbEnv();
+
+const [
+  { db, pool },
+  { geminiModelDailyUsage },
+  { ModelRateLimitedError },
+  { AllModelsUnavailableError, askAiWithFallback },
+] = await Promise.all([
+  import("../src/db/client.js"),
+  import("../src/db/schema.js"),
+  import("../src/ai/ai-provider.js"),
+  import("../src/ai/ask-ai-with-fallback.js"),
+]);
 
 const FAKE_IDS = ["fake-model-1", "fake-model-2", "fake-model-3"];
 const fake = (id: string) => ({
@@ -28,6 +40,7 @@ const fakeProvider: AiProvider = {
 };
 
 try {
+  await assertDisposableTestDatabase(db);
   const models = [fake("fake-model-1"), fake("fake-model-2")];
 
   const first = await askAiWithFallback({ tier: "routine", prompt: "x" }, { provider: fakeProvider, models });
@@ -44,13 +57,18 @@ try {
     console.log("3) all-fail error raised:", e instanceof AllModelsUnavailableError, "(expect true)");
   }
 
-  // Real call. This uses 1 request from the real model's daily budget.
-  const real = await askAiWithFallback({
-    tier: "routine",
-    prompt: "Reply with exactly one word: ready",
-  });
-  console.log("4) real call:", real.modelId, "|", JSON.stringify(real.text), "|", real.latencyMs, "ms |", real.inputTokens, "in /", real.outputTokens, "out");
+  if (allowLive) {
+    // Real call. Only executes when --live is explicitly passed.
+    const real = await askAiWithFallback({
+      tier: "routine",
+      prompt: "Reply with exactly one word: ready",
+    });
+    console.log("4) real call:", real.modelId, "|", JSON.stringify(real.text), "|", real.latencyMs, "ms |", real.inputTokens, "in /", real.outputTokens, "out");
+  } else {
+    console.log("4) live AI check skipped (pass --live to authorize real provider request)");
+  }
 } finally {
-  await db.delete(geminiModelDailyUsage).where(inArray(geminiModelDailyUsage.modelId, FAKE_IDS));
-  await pool.end();
+  await db.delete(geminiModelDailyUsage).where(inArray(geminiModelDailyUsage.modelId, FAKE_IDS)).catch(() => {});
+  await pool.end().catch(() => {});
+  fetchTrap?.restore();
 }

@@ -1,7 +1,20 @@
 import { desc, eq } from "drizzle-orm";
-import { db, pool } from "../src/db/client.js";
-import { briefItems, briefs } from "../src/db/schema.js";
-import { extractReadableText, isSafeToFetch, readStoryPage } from "../src/news/read-story-page.js";
+import { installNoExternalFetchTrap } from "./offline-test-env.js";
+import { assertDisposableTestDatabase, prepareIsolatedDbEnv } from "./test-db-guard.js";
+
+const allowLive = process.argv.includes("--live") || process.env.PIOS_ALLOW_LIVE_TESTS === "true";
+const fetchTrap = allowLive ? null : installNoExternalFetchTrap("test-reading-story-pages");
+prepareIsolatedDbEnv();
+
+const [
+  { db, pool },
+  { briefItems, briefs },
+  { extractReadableText, isSafeToFetch, readStoryPage },
+] = await Promise.all([
+  import("../src/db/client.js"),
+  import("../src/db/schema.js"),
+  import("../src/news/read-story-page.js"),
+]);
 
 let failures = 0;
 function check(label: string, actual: unknown, expected: unknown) {
@@ -33,25 +46,31 @@ console.log(failures === 0 ? "\nlocal checks: all passed\n" : `\nlocal checks: $
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 try {
-  const items = await db
-    .select({ title: briefItems.title, url: briefItems.url })
-    .from(briefItems)
-    .innerJoin(briefs, eq(briefItems.briefId, briefs.id))
-    .orderBy(desc(briefs.createdAt), briefItems.position)
-    .limit(4);
+  await assertDisposableTestDatabase(db);
+  if (allowLive) {
+    const items = await db
+      .select({ title: briefItems.title, url: briefItems.url })
+      .from(briefItems)
+      .innerJoin(briefs, eq(briefItems.briefId, briefs.id))
+      .orderBy(desc(briefs.createdAt), briefItems.position)
+      .limit(4);
 
-  const rows = [];
-  for (const item of items) {
-    const result = await readStoryPage(item.url);
-    rows.push({
-      story: item.title.slice(0, 38),
-      readable: result.ok,
-      detail: result.ok ? `${result.text.length} chars${result.truncated ? " (cut)" : ""}` : result.reason.slice(0, 70),
-      start: result.ok ? result.text.slice(0, 90).replace(/\n/g, " | ") : "",
-    });
-    await sleep(1000);
+    const rows = [];
+    for (const item of items) {
+      const result = await readStoryPage(item.url);
+      rows.push({
+        story: item.title.slice(0, 38),
+        readable: result.ok,
+        detail: result.ok ? `${result.text.length} chars${result.truncated ? " (cut)" : ""}` : result.reason.slice(0, 70),
+        start: result.ok ? result.text.slice(0, 90).replace(/\n/g, " | ") : "",
+      });
+      await sleep(1000);
+    }
+    console.table(rows);
+  } else {
+    console.log("Live readStoryPage URL fetches skipped (pass --live to authorize outbound HTTP)");
   }
-  console.table(rows);
 } finally {
-  await pool.end();
+  await pool.end().catch(() => {});
+  fetchTrap?.restore();
 }

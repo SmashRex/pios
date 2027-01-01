@@ -13,6 +13,7 @@ assert.ok(testDbUrl.length > 0);
 
 const { db } = await import("../src/db/client.js");
 const {
+  conversationContext,
   destructiveConfirmations,
   documents,
   playbookExecutions,
@@ -35,6 +36,7 @@ const fixtureIds: string[] = [];
 async function cleanup() {
   await db.delete(destructiveConfirmations).where(eq(destructiveConfirmations.chatId, chatId));
   await db.delete(playbookExecutions).where(eq(playbookExecutions.chatId, chatId));
+  await db.delete(conversationContext).where(eq(conversationContext.chatId, chatId));
   await db.delete(reminders).where(eq(reminders.chatId, chatId));
   for (const id of fixtureIds) {
     await db.delete(documents).where(eq(documents.id, id));
@@ -80,14 +82,19 @@ try {
     clearDestructiveConfirmationsForTest();
     const peek = await peekDestructiveConfirmationByToken({
       chatId,
-      token: confirmation.token,
+      token: confirmation.token.toUpperCase(),
     });
     assert.equal(peek.status, "confirmed");
+    assert.equal(
+      peek.confirmation.token,
+      confirmation.token.toLowerCase(),
+      "P1-D14: PostgreSQL peek must return lowercase normalized token"
+    );
 
     const claims = await Promise.all([
       consumeDestructiveConfirmation({
         chatId,
-        token: confirmation.token,
+        token: confirmation.token.toUpperCase(),
         action: "delete_document",
         targetId: `BatchC-${suffix}`,
       }),
@@ -100,6 +107,12 @@ try {
     ]);
     assert.equal(claims.filter((claim) => claim.status === "confirmed").length, 1);
     assert.equal(claims.filter((claim) => claim.status === "missing").length, 1);
+    const confirmedClaim = claims.find((claim) => claim.status === "confirmed");
+    assert.equal(
+      confirmedClaim?.confirmation.token,
+      confirmation.token.toLowerCase(),
+      "P1-D14: PostgreSQL consume must return lowercase normalized token"
+    );
 
     const reuse = await consumeDestructiveConfirmation({
       chatId,

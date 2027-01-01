@@ -428,7 +428,12 @@ await test("8. bot.ts has exactly one bot.catch() handler with token redaction",
   const botSrc = fs.readFileSync(path.resolve("src/telegram/bot.ts"), "utf8");
   const matches = botSrc.match(/bot\.catch\(/g) ?? [];
   assert.equal(matches.length, 1, `Expected 1 bot.catch(), found ${matches.length}`);
-  assert.ok(botSrc.includes("[REDACTED_BOT_TOKEN]"), "bot.catch must redact token-like strings");
+  assert.ok(
+    /bot\.catch\([\s\S]*?redactSensitiveText\(description,\s*\{[\s\S]*?knownSecrets:\s*\[deps\.token\]/.test(
+      botSrc
+    ),
+    "bot.catch must redact token-like strings via centralized redactSensitiveText"
+  );
   assert.ok(botSrc.includes("409 polling conflict"), "Primary 409 polling guidance must be preserved");
 });
 

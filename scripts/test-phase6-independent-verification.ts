@@ -64,10 +64,15 @@ const [
   },
   { advanceRecurrenceInstant, formatReminderLocalTime, zonedWallTimeToUtc },
   { runDeliverRemindersJob, clearInMemoryDeliveriesForTest },
-  { evaluatePlaybookExecutionGate, RUNTIME_CAPABILITY_MANIFEST },
+  {
+    evaluatePlaybookExecutionGate,
+    getMissingCapabilityApprovals,
+    RUNTIME_CAPABILITY_MANIFEST,
+  },
   { getRegisteredPlaybook, validateRegistry },
   { resolvePlaybookForIntent },
   { clearMockExecutions, finishPlaybookExecution, startPlaybookExecution },
+  { redactDiagnosticError, redactSensitiveText },
   { buildBot },
 ] = await Promise.all([
   import("../src/config.js"),
@@ -92,6 +97,7 @@ const [
   import("../src/intelligence/playbooks/registry.js"),
   import("../src/intelligence/playbooks/resolver.js"),
   import("../src/intelligence/playbooks/executor.js"),
+  import("../src/security/redact-error.js"),
   import("../src/telegram/bot.js"),
 ]);
 
@@ -829,6 +835,45 @@ await runScenario(
   }
 );
 
+await runScenario(
+  {
+    scenarioId: "A-14",
+    section: "A",
+    title: "F-NEW-01: Hedged, torn, permission/necessity questions, and reported-past destructive phrases blocked",
+    input: "7 Closure Review edge bypasses vs explicit positive controls + decisive override",
+    preconditions: "analyzeOperationalSafety & resolveIntentDeterministic",
+    expected: "All 7 hedged/explanatory/reported-past phrases blocked; positive controls allowed",
+    issueIds: ["AUDIT-F-NEW-01"],
+  },
+  async () => {
+    const blocked = [
+      "What happens if someone cancels reminder 1?",
+      `I'm torn on whether to delete document ${DOC_A}.`,
+      `Can I delete document ${DOC_A}?`,
+      `Do I need to delete document ${DOC_A}?`,
+      `I'd probably delete document ${DOC_A}`,
+      `Delete document ${DOC_A} maybe?`,
+      `Wait, did I already delete document ${DOC_A}?`,
+    ];
+    for (const phrase of blocked) {
+      const safety = analyzeOperationalSafety(phrase);
+      assert.notEqual(safety.kind, "none", `Expected blocked safety kind for: ${phrase}`);
+      const det = resolveIntentDeterministic(phrase);
+      assert.equal(det?.intent, "GENERAL_CONVERSATION", `Expected safe downgrade for: ${phrase}`);
+    }
+    const posDoc = resolveIntentDeterministic(`Can you delete document ${DOC_A}?`);
+    const posRem = resolveIntentDeterministic("Could you cancel reminder 1?");
+    const posOverride = resolveIntentDeterministic(`I might delete document ${DOC_A}. Actually, delete it now.`);
+    assert.equal(posDoc?.intent, "DELETE_DOCUMENT");
+    assert.equal(posRem?.intent, "CANCEL_REMINDER");
+    assert.equal(posOverride?.intent, "DELETE_DOCUMENT");
+    return {
+      actual: `blocked=${blocked.length}/7, positive=3/3`,
+      evidence: "all hedged/reported-past bypasses closed; positive controls intact",
+    };
+  }
+);
+
 // ==================== SECTION B: AI CONTRACT & PROVIDER BEHAVIOR ====================
 await runScenario(
   {
@@ -1114,6 +1159,30 @@ await runScenario(
     const check = isPrivacyEligible(orMeta, "sensitive");
     assert.equal(check.eligible, false);
     return { actual: `eligible=${check.eligible}, policy=${check.policy}`, evidence: check.reason ?? "" };
+  }
+);
+
+await runScenario(
+  {
+    scenarioId: "B-11",
+    section: "B",
+    title: "F-02: Centralized redaction strips nested error.cause secrets and URL query credentials",
+    input: "Error with nested cause DB URL/Bearer + query api_key",
+    preconditions: "src/security/redact-error.ts",
+    expected: "No secret substring or newline survives redaction",
+    issueIds: ["AUDIT-F-02"],
+  },
+  async () => {
+    const err = new Error("outer", {
+      cause: new Error("https://svc.local/cb?api_key=qSec123 postgresql://u:dbPass99@db.local/app Bearer brTok88"),
+    });
+    const out1 = redactSensitiveText(err);
+    const out2 = redactDiagnosticError(err);
+    for (const s of ["qSec123", "dbPass99", "brTok88"]) {
+      assert.equal(out1.includes(s), false);
+      assert.equal(out2.includes(s), false);
+    }
+    return { actual: "nested cause & query secrets redacted", evidence: out1.slice(0, 90) };
   }
 );
 
@@ -1788,6 +1857,19 @@ await runScenario(
     });
     assert.equal(gate.allowed, false);
     if (!gate.allowed) assert.equal(gate.code, "approval_undeclared");
+
+    const badIntentOnly: PlaybookRegistryEntry = {
+      ...remEntry,
+      requiredCapabilities: ["reminder_store"],
+      requiresOwnerApprovalFor: [],
+    };
+    const gateIntentOnly = evaluatePlaybookExecutionGate({
+      intent: "CANCEL_REMINDER",
+      playbookEntry: badIntentOnly,
+      loadedPlaybook: fakeLoaded(badIntentOnly),
+    });
+    assert.equal(gateIntentOnly.allowed, false);
+    if (!gateIntentOnly.allowed) assert.equal(gateIntentOnly.code, "approval_undeclared");
     return { actual: `allowed=${gate.allowed}, code=${gate.allowed ? "none" : gate.code}`, evidence: "undeclared approval blocked" };
   }
 );
@@ -1889,6 +1971,119 @@ await runScenario(
     return {
       actual: `rejected=${fallback.rejectedRecommendations.map((r) => r.playbookId).join(",")}, unsupportedExec=${unsupported.executable}`,
       evidence: unsupported.reason ?? "ok",
+    };
+  }
+);
+
+await runScenario(
+  {
+    scenarioId: "E-11",
+    section: "E",
+    title: "F-01: Execute-mode central gate fails closed without confirmed owner-bound context & verified snapshot",
+    input: "evaluatePlaybookExecutionGate(DELETE_DOCUMENT, mode='execute') across missing/bad contexts",
+    preconditions: "document-intelligence active playbook",
+    expected: "Blocks missing approval, wrong owner, wrong target, expired, unverified snapshot",
+    issueIds: ["AUDIT-F-01", "P-09", "P-10"],
+  },
+  async () => {
+    const loadedDoc = fakeLoaded(docEntry);
+    const gReq = evaluatePlaybookExecutionGate({
+      intent: "DELETE_DOCUMENT",
+      playbookEntry: docEntry,
+      loadedPlaybook: loadedDoc,
+    });
+    assert.equal(!gReq.allowed && gReq.code, "approval_required");
+
+    const baseCtx = {
+      status: "confirmed",
+      chatId: CHAT_OWNER,
+      expectedChatId: CHAT_OWNER,
+      targetId: DOC_A,
+      expectedTargetId: DOC_A,
+      targetSnapshot: { id: DOC_A, filename: "f.pdf", sha256: "abc", sizeBytes: 10 },
+      expiresAt: new Date(Date.now() + 60_000),
+      now: new Date(),
+    };
+    const gReqWithCtx = evaluatePlaybookExecutionGate({
+      intent: "DELETE_DOCUMENT",
+      playbookEntry: docEntry,
+      loadedPlaybook: fakeLoaded(docEntry),
+      confirmationContext: { ...baseCtx, snapshotVerified: true },
+    });
+    assert.equal(!gReqWithCtx.allowed && gReqWithCtx.code, "approval_required");
+    const gOwner = evaluatePlaybookExecutionGate({
+      intent: "DELETE_DOCUMENT",
+      playbookEntry: docEntry,
+      loadedPlaybook: loadedDoc,
+      confirmedDestructiveAction: "delete_document",
+      confirmationContext: { ...baseCtx, chatId: 9999, snapshotVerified: true },
+    });
+    assert.equal(!gOwner.allowed && gOwner.code, "approval_wrong_owner");
+
+    const gUnverified = evaluatePlaybookExecutionGate({
+      intent: "DELETE_DOCUMENT",
+      playbookEntry: docEntry,
+      loadedPlaybook: loadedDoc,
+      confirmedDestructiveAction: "delete_document",
+      confirmationContext: baseCtx,
+    });
+    assert.equal(!gUnverified.allowed && gUnverified.code, "approval_snapshot_mismatch");
+
+    const gOk = evaluatePlaybookExecutionGate({
+      intent: "DELETE_DOCUMENT",
+      playbookEntry: docEntry,
+      loadedPlaybook: loadedDoc,
+      confirmedDestructiveAction: "delete_document",
+      confirmationContext: { ...baseCtx, snapshotVerified: true },
+    });
+    assert.equal(gOk.allowed, true);
+    return {
+      actual: `req=${!gReq.allowed && gReq.code}, owner=${!gOwner.allowed && gOwner.code}, snap=${!gUnverified.allowed && gUnverified.code}, ok=${gOk.allowed}`,
+      evidence: "execute mode strictly enforced",
+    };
+  }
+);
+
+await runScenario(
+  {
+    scenarioId: "E-12",
+    section: "E",
+    title: "F-01: Split destructive capabilities & slash command prep gating enforced",
+    input: "topic_watcher_delete/reminder_cancel approval mapping + slash /docdelete with missing approval",
+    preconditions: "RUNTIME_CAPABILITY_MANIFEST + buildBot",
+    expected: "Destructive capabilities mapped cleanly; slash command refuses without token",
+    issueIds: ["AUDIT-F-01", "P-08", "P-09"],
+  },
+  async () => {
+    assert.deepEqual(
+      getMissingCapabilityApprovals(["topic_watcher_delete", "reminder_cancel"], []),
+      ["remove_topic_watch", "cancel_reminder"]
+    );
+    assert.equal(RUNTIME_CAPABILITY_MANIFEST.topic_watcher_delete?.destructive, true);
+    assert.equal(RUNTIME_CAPABILITY_MANIFEST.reminder_cancel?.destructive, true);
+    const badReg = [
+      ...resolvePlaybookForIntent("DELETE_DOCUMENT") ? [] : [],
+      { ...docEntry, requiresOwnerApprovalFor: [] },
+    ];
+    const replies: string[] = [];
+    const bot = buildBot({
+      token: "123456:TEST",
+      ownerChatId: CHAT_OWNER,
+      saveIncoming: async () => true,
+      replyAndStore: async (_ctx, text) => {
+        replies.push(text);
+        return { chat: { id: CHAT_OWNER }, message_id: 1 };
+      },
+      getStoredDocumentById: async () => makeDocFixture() as never,
+      playbookRegistry: badReg,
+    });
+    bot.botInfo = TEST_BOT_INFO;
+    await bot.handleUpdate(tgUpdate(88011, CHAT_OWNER, `/docdelete ${DOC_A}`));
+    assert.match(replies.at(-1) ?? "", /could not prepare that destructive action safely/i);
+    assert.doesNotMatch(replies.at(-1) ?? "", /\/confirm\s+[0-9a-f-]{36}/i);
+    return {
+      actual: "split destructive capabilities + slash gate enforced",
+      evidence: replies.at(-1)?.slice(0, 80) ?? "",
     };
   }
 );
@@ -2155,6 +2350,7 @@ await runScenario(
       },
       handleTextMessage: async (ctx) => {
         orchestratorCalls += 1;
+        ctx.replyWithChatAction = (async () => true) as never;
         await handleTextMessage(ctx, {
           replyAndStore: noopReplyAndStore as never,
           findWhatAReplyRefersTo: async () => ({ entity: null, messageContext: null, repliedMessageText: null }),

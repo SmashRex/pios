@@ -1,14 +1,24 @@
 import { eq } from "drizzle-orm";
-import { db, pool } from "../src/db/client.js";
-import { telegramMessageEntityLinks } from "../src/db/schema.js";
-import {
-  linkMessageToEntity,
-  findEntityForMessage,
-} from "../src/telegram/message-entity-links.js";
+import { installNoExternalFetchTrap } from "./offline-test-env.js";
+import { assertDisposableTestDatabase, prepareIsolatedDbEnv } from "./test-db-guard.js";
+
+const fetchTrap = installNoExternalFetchTrap("test-reply-finds-the-right-entity");
+prepareIsolatedDbEnv();
+
+const [
+  { db, pool },
+  { telegramMessageEntityLinks },
+  { findEntityForMessage, linkMessageToEntity },
+] = await Promise.all([
+  import("../src/db/client.js"),
+  import("../src/db/schema.js"),
+  import("../src/telegram/message-entity-links.js"),
+]);
 
 const FAKE_CHAT_ID = 1;
 
 try {
+  await assertDisposableTestDatabase(db);
   await linkMessageToEntity({
     chatId: FAKE_CHAT_ID,
     messageId: 888001,
@@ -24,6 +34,8 @@ try {
 } finally {
   await db
     .delete(telegramMessageEntityLinks)
-    .where(eq(telegramMessageEntityLinks.entityType, "test_entity"));
-  await pool.end();
+    .where(eq(telegramMessageEntityLinks.entityType, "test_entity"))
+    .catch(() => {});
+  await pool.end().catch(() => {});
+  fetchTrap.restore();
 }

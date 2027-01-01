@@ -5,6 +5,7 @@ import { newsSources, type SourceReviewStatus } from "../../db/schema.js";
 import { parseFeed } from "../../news/parse-feed.js";
 import { fetchHtmlIndex, parseHtmlIndex } from "../../news/parse-html-index.js";
 import { safeFetchText, validateHttpUrl, type SafeFetchDependencies } from "../../news/safe-http-fetch.js";
+import { redactSensitiveText } from "../../security/redact-error.js";
 
 const ALLOWED_TRANSITIONS: Record<SourceReviewStatus, readonly SourceReviewStatus[]> = {
   DISCOVERED: ["ASSESSED", "SUSPENDED"],
@@ -49,7 +50,7 @@ export async function assessDiscoveredSource(
       detectedMethod: "blocked_or_unavailable",
       httpStatus: null,
       sampleItemCount: 0,
-      knownLimitations: err instanceof Error ? err.message : "Invalid URL",
+      knownLimitations: redactSensitiveText(err, { maxLength: 200 }),
     };
   }
 
@@ -93,7 +94,7 @@ export async function assessDiscoveredSource(
         httpStatus: xmlRes.status,
         sampleItemCount: parsed.length,
         knownLimitations:
-          xmlRes.finalUrl !== validUrl.href ? `Redirects to ${xmlRes.finalUrl}` : null,
+          xmlRes.finalUrl !== validUrl.href ? `Redirects to ${redactSensitiveText(xmlRes.finalUrl, { maxLength: 220 })}` : null,
       };
     }
 
@@ -117,7 +118,7 @@ export async function assessDiscoveredSource(
       detectedMethod: "blocked_or_unavailable",
       httpStatus: null,
       sampleItemCount: 0,
-      knownLimitations: err instanceof Error ? err.message : "Probe failed",
+      knownLimitations: err instanceof Error ? redactSensitiveText(err, { maxLength: 200 }) : "Probe failed",
     };
   }
 }

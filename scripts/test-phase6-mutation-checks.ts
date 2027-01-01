@@ -90,6 +90,33 @@ const MUTANTS: Mutant[] = [
     expectedKilledScenarioIds: ["A-04"],
     issueIds: ["N-07", "E-02"],
   },
+  {
+    id: "M-09",
+    title: "Bypass execute-mode confirmedDestructiveAction requirement in evaluatePlaybookExecutionGate",
+    file: "src/intelligence/playbooks/capabilities.ts",
+    search: "if (params.confirmedDestructiveAction !== requiredApproval) {",
+    replace: "if (false && params.confirmedDestructiveAction !== requiredApproval) {",
+    expectedKilledScenarioIds: ["E-11"],
+    issueIds: ["AUDIT-F-01", "P-09"],
+  },
+  {
+    id: "M-10",
+    title: "Disable execute-mode snapshotVerified !== true enforcement in evaluatePlaybookExecutionGate",
+    file: "src/intelligence/playbooks/capabilities.ts",
+    search: 'if (ctx.snapshotVerified === false || (mode === "execute" && ctx.snapshotVerified !== true)) {',
+    replace: "if (false && (ctx.snapshotVerified === false || mode === \"execute\")) {",
+    expectedKilledScenarioIds: ["E-11"],
+    issueIds: ["AUDIT-F-01", "P-10"],
+  },
+  {
+    id: "M-11",
+    title: "Bypass hedged and reported-past destructive safety check in analyzeOperationalSafetySingle",
+    file: "src/intelligence/interaction/intent-resolver.ts",
+    search: "if (!hasDecisiveOverride && (HEDGED_DESTRUCTIVE_RE.test(trimmed) || REPORTED_PAST_DESTRUCTIVE_RE.test(trimmed))) {",
+    replace: "if (false && !hasDecisiveOverride && HEDGED_DESTRUCTIVE_RE.test(trimmed)) {",
+    expectedKilledScenarioIds: ["A-14"],
+    issueIds: ["AUDIT-F-NEW-01"],
+  },
 ];
 
 async function prepareWorkspace(dest: string): Promise<void> {

@@ -112,7 +112,7 @@ export async function reserveOrReclaimDelivery(
   return { id: null, alreadyDelivered: false };
 }
 
-async function completeDelivery(id: string, status: "delivered" | "unknown", error?: string) {
+async function completeDelivery(id: string, status: "delivered" | "unknown" | "failed", error?: string) {
   await db
     .update(scheduledDeliveries)
     .set({
@@ -227,8 +227,10 @@ async function sendEmailOnce(options: {
       outcome.status === "skipped" ? outcome.error ?? undefined : undefined
     );
   } else {
-    console.error(`[scheduler] email delivery ${options.idempotencyKey} failed: ${outcome.error ?? "unknown"}`);
-    await completeDelivery(deliveryId, "unknown", outcome.error ?? "email delivery failed");
+    const safeErr = safeOperationalError(outcome.error ?? "email delivery failed", 200);
+    const terminalStatus = outcome.retryable === false ? "failed" : "unknown";
+    console.error(`[scheduler] email delivery ${options.idempotencyKey} ${terminalStatus}: ${safeErr}`);
+    await completeDelivery(deliveryId, terminalStatus, safeErr);
   }
 }
 
@@ -242,7 +244,7 @@ export function createJobHandlers(bot: Bot): Record<string, JobHandler> {
       console.info(`[scheduler] checked ${results.length} due feeds${failureSummary}`);
       if (failedResults.length > 0) {
         console.warn(
-          `[scheduler] failed feeds: ${failedResults.map((r) => `${r.source} (${r.note})`).join("; ")}`
+          `[scheduler] failed feeds: ${failedResults.map((r) => `${r.source} (${safeOperationalError(r.note, 180)})`).join("; ")}`
         );
       }
       await queueTopicWatcherMatches();
@@ -389,7 +391,8 @@ export function createJobHandlers(bot: Bot): Record<string, JobHandler> {
           outcome.status === "skipped" ? outcome.error ?? undefined : undefined
         );
       } else {
-        await completeDelivery(deliveryId, "unknown", outcome.error ?? "weekly digest failed");
+        const terminalStatus = outcome.retryable === false ? "failed" : "unknown";
+        await completeDelivery(deliveryId, terminalStatus, outcome.error ?? "weekly digest failed");
       }
     },
     async deliver_reminders(job) {
@@ -405,7 +408,7 @@ export function createJobHandlers(bot: Bot): Record<string, JobHandler> {
   };
 }
 
-const inMemoryDeliveries = new Map<string, { id: string; status: "sending" | "delivered" | "unknown"; startedAt: Date; error?: string }>();
+const inMemoryDeliveries = new Map<string, { id: string; status: "sending" | "delivered" | "unknown" | "failed"; startedAt: Date; error?: string }>();
 
 export function clearInMemoryDeliveriesForTest(): void {
   inMemoryDeliveries.clear();
@@ -454,7 +457,12 @@ export async function runDeliverRemindersJob(options: {
     return { id: null, alreadyDelivered: false };
   };
 
-  const finishChannel = async (key: string, id: string, status: "delivered" | "unknown", error?: string) => {
+  const finishChannel = async (
+    key: string,
+    id: string,
+    status: "delivered" | "unknown" | "failed",
+    error?: string
+  ) => {
     if (isDatabaseConfigured) {
       await completeDelivery(id, status, error);
       return;
@@ -554,7 +562,8 @@ export async function runDeliverRemindersJob(options: {
               emailDelivered = true;
             } else {
               lastError = outcome.error ?? "email reminder failed";
-              await finishChannel(emailKey, reservation.id, "unknown", lastError);
+              const terminalStatus = outcome.retryable === false ? "failed" : "unknown";
+              await finishChannel(emailKey, reservation.id, terminalStatus, lastError);
             }
           } catch (error) {
             lastError = safeOperationalError(error);

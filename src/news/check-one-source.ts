@@ -7,6 +7,7 @@ import { fetchFeed } from "./fetch-feed.js";
 import { parseFeed, type FeedItem } from "./parse-feed.js";
 import { fetchHtmlIndex, parseHtmlIndex } from "./parse-html-index.js";
 import { SafeFetchError, type SafeFetchTextResponse } from "./safe-http-fetch.js";
+import { redactSensitiveText } from "../security/redact-error.js";
 
 export const MAX_ITEMS_PER_CHECK = 50;
 
@@ -37,7 +38,7 @@ async function recordFailure(source: Source, message: string) {
     .set({
       lastCheckedAt: new Date(),
       consecutiveFailures: sql`${newsSources.consecutiveFailures} + 1`,
-      lastError: message.slice(0, 300),
+      lastError: redactSensitiveText(message, { maxLength: 300 }),
     })
     .where(eq(newsSources.id, source.id));
 }
@@ -62,7 +63,7 @@ export async function checkSource(source: Source): Promise<CheckResult> {
         });
   } catch (e) {
     return fail(
-      `network error: ${e instanceof SafeFetchError ? e.message : "request failed"}`
+      `network error: ${redactSensitiveText(e instanceof SafeFetchError ? e.message : "request failed", { maxLength: 200 })}`
     );
   }
 
@@ -84,7 +85,7 @@ export async function checkSource(source: Source): Promise<CheckResult> {
       useHtmlIndex ? parseHtmlIndex(res.body, res.finalUrl, MAX_ITEMS_PER_CHECK) : parseFeed(res.body)
     );
   } catch (e) {
-    return fail(`could not read feed: ${(e as Error).message}`);
+    return fail(`could not read feed: ${redactSensitiveText(e, { maxLength: 200 })}`);
   }
 
   // Sort the stories into new, changed and unchanged.

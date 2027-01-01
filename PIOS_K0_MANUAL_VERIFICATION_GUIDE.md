@@ -51,7 +51,7 @@
    - Document search in `src/documents/store-document.ts` currently uses PostgreSQL `ilike` + multi-token fallback (FTS `tsvector`/`pg_trgm` and `pgvector` belong to **K1/K4**).
    - Zero outgoing `telegram.sendDocument` handler exists yet in `src/telegram/` (needed for **K6** exports).
 4. **Preserved Core PIOS Backlog Items (Outside K0 Scope, Tracked in Phase 6/7):**
-   - `NEW-02` (`BLOCKED`: container Node `v22.24.0` vs declared `24.x` in `.nvmrc`), `P1-D10` (`PARTIALLY RESOLVED`: `undici`/`node:http` offline traps), `P1-D11` (`DEFERRED`: 22/48 test scripts guard alignment), `P1-D14` (`DEFERRED`: token return casing in DB vs memory), `OPS-01` (`DEFERRED`: bot token rotation), `OPS-05` (`BLOCKED`: Resend HTTP 401), `OPS-07` (`BLOCKED`: bounded live Telegram acceptance).
+   - `NEW-02` (`BLOCKED`: container Node `v22.24.0` vs declared `24.x` in `.nvmrc`), `P1-D10` (`VERIFIED` offline: multi-layer network isolation traps incl. `undici`/`node:http`/`node:https`/`node:net`/`node:dns`/`WebSocket`), `P1-D11` (`VERIFIED` offline: `0` unguarded scripts; all 10 legacy scripts + `test-pending-clarifications-db.ts` migrated onto `test-db-guard.ts`; `55` `test-*.ts` scripts incl. K0 suites), `P1-D14` (`VERIFIED`: PostgreSQL branches return `normalizedToken` consistently), `OPS-01` (`DEFERRED`: bot token rotation), `OPS-05` (`BLOCKED`: Resend HTTP 401), `OPS-07` (`BLOCKED`: bounded live Telegram acceptance).
 
 ### D. Owner Decisions Required Before or During K1
 

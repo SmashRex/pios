@@ -3,31 +3,31 @@ import { randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
+import { installNoExternalFetchTrap } from "./offline-test-env.js";
 
-try {
-  process.loadEnvFile();
-} catch {
-  // no .env file
-}
-
-// Keep this DB test strictly offline with respect to external AI/Telegram providers.
+// Keep this DB test strictly offline with respect to external AI/Telegram providers
+// and guard all DB execution through test-db-guard.ts.
 process.env.GEMINI_API_KEY = "";
 process.env.GEMINI_API_KEY1 = "";
 process.env.GEMINI_API_KEY_1 = "";
 process.env.GEMINI_API_KEY_2 = "";
 process.env.GEMINI_API_KEY_3 = "";
+process.env.GEMINI_API_KEY_4 = "";
 process.env.OPENROUTER_API_KEY = "";
+process.env.RESEND_API_KEY = "";
+process.env.TAVILY_API_KEY = "";
 process.env.TELEGRAM_BOT_TOKEN = "";
+process.env.NODE_ENV = "test";
 process.env.PIOS_DISABLE_ENV_FILE = "true";
-delete process.env.PIOS_DISABLE_DB_PERSISTENCE;
 
-const connectionString = process.env.DATABASE_URL?.trim();
-if (!connectionString || !connectionString.startsWith("postgres")) {
-  console.error("FAILED: DATABASE_URL is required for Phase 3 PostgreSQL verification.");
-  process.exit(1);
-}
+const { prepareIsolatedDbEnv, assertDisposableTestDatabase } =
+  await import("./test-db-guard.js");
+const connectionString = prepareIsolatedDbEnv();
+assert.ok(connectionString.length > 0);
 
-const [{ db, pool }, { conversationContext, pendingClarifications, telegramMessages }, { defaultPendingClarificationStore }, { handleConversationMessage }, { defaultContextStore }] =
+const fetchTrap = installNoExternalFetchTrap("test-pending-clarifications-db");
+
+const [{ db, pool }, { conversationContext, pendingClarifications, playbookExecutions, telegramMessages }, { defaultPendingClarificationStore }, { handleConversationMessage }, { defaultContextStore }] =
   await Promise.all([
     import("../src/db/client.js"),
     import("../src/db/schema.js"),
@@ -35,6 +35,8 @@ const [{ db, pool }, { conversationContext, pendingClarifications, telegramMessa
     import("../src/intelligence/interaction/conversation-service.js"),
     import("../src/intelligence/interaction/context-resolver.js"),
   ]);
+
+await assertDisposableTestDatabase(db);
 
 const suffix = randomUUID().slice(0, 8);
 const baseNum = Number.parseInt(suffix, 16) % 1_000_000;
@@ -53,6 +55,7 @@ async function cleanup() {
   await db.delete(pendingClarifications).where(inArray(pendingClarifications.chatId, TEST_CHATS));
   await db.delete(conversationContext).where(inArray(conversationContext.chatId, TEST_CHATS));
   await db.delete(telegramMessages).where(inArray(telegramMessages.chatId, TEST_CHATS));
+  await db.delete(playbookExecutions).where(inArray(playbookExecutions.chatId, TEST_CHATS));
 }
 
 try {
@@ -402,5 +405,7 @@ try {
   console.log(
     `Cleanup verified: pending_clarifications=${leftoverPending.length}, conversation_context=${leftoverContext.length}, telegram_messages=${leftoverMsgs.length}`
   );
+  assert.equal(fetchTrap.getAttemptCount(), 0, "Expected zero outbound network requests");
+  fetchTrap.restore();
   await pool.end().catch(() => {});
 }

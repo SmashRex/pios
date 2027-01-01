@@ -23,6 +23,7 @@ import { getEligibleGeminiKeys } from "./gemini-keys.js";
 import { getRegisteredPlaybook } from "../intelligence/playbooks/registry.js";
 import { orchestrateAiRequest } from "./orchestrator.js";
 import { recordAiUsageEntry } from "./usage-ledger.js";
+import { redactErrorSummary, redactSensitiveText } from "../security/redact-error.js";
 
 export type TaskComplexity = "simple" | "moderate" | "complex";
 
@@ -429,8 +430,8 @@ export async function dispatchAiTask(
           rejectedRecommendations,
         };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "unknown dispatcher error";
-        fallbackReason = `Dispatcher "${modelId}" failed: ${msg.slice(0, 180)}`;
+        const msg = err instanceof Error ? redactSensitiveText(err, { maxLength: 180 }) : "unknown dispatcher error";
+        fallbackReason = `Dispatcher "${modelId}" failed: ${msg}`;
         if (shouldRecord) {
           await recordAiUsageEntry({
             provider: meta.provider,
@@ -442,7 +443,7 @@ export async function dispatchAiTask(
             costTier: meta.costTier,
             status: /timeout/i.test(msg) ? "timeout" : /auth|401|403/i.test(msg) ? "auth_error" : "unavailable",
             latencyMs: 0,
-            errorSummary: msg.slice(0, 200),
+            errorSummary: redactErrorSummary(msg, { maxLength: 200 }),
             taskId: `${taskId}:dispatch`,
             selectionSource: "dispatcher",
             failureCategory: classifyAiFailure(err),

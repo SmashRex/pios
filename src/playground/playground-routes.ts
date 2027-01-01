@@ -8,6 +8,7 @@ import {
   isPlaygroundEnabled,
 } from "../config.js";
 import { AllModelsUnavailableError, orchestrateAiRequest } from "../ai/orchestrator.js";
+import { redactSensitiveText } from "../security/redact-error.js";
 import {
   MODEL_REGISTRY,
   getRegisteredModel,
@@ -266,7 +267,7 @@ export async function runPlaygroundRequest(rawInput: unknown) {
         fallbackAttempts: attempts,
         response: null,
         intentResult: null,
-        error: err instanceof Error ? err.message : "Unknown error",
+        error: err instanceof Error ? redactSensitiveText(err, { maxLength: 250 }) : "Unknown error",
       },
     };
   }

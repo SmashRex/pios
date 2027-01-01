@@ -1,7 +1,20 @@
 import { eq, inArray } from "drizzle-orm";
-import { config } from "../src/config.js";
-import { db, pool } from "../src/db/client.js";
-import { telegramMessages } from "../src/db/schema.js";
+import { installNoExternalFetchTrap } from "./offline-test-env.js";
+import { assertDisposableTestDatabase, prepareIsolatedDbEnv } from "./test-db-guard.js";
+
+const allowLive = process.argv.includes("--live") || process.env.PIOS_ALLOW_LIVE_TESTS === "true";
+const fetchTrap = allowLive ? null : installNoExternalFetchTrap("test-telegram-webhook-locally");
+prepareIsolatedDbEnv();
+
+const [
+  { config },
+  { db, pool },
+  { telegramMessages },
+] = await Promise.all([
+  import("../src/config.js"),
+  import("../src/db/client.js"),
+  import("../src/db/schema.js"),
+]);
 
 const url = `http://localhost:${config.PORT}/webhooks/telegram`;
 const FAKE_UPDATE_ID = 900000001;
@@ -29,6 +42,12 @@ async function send(secret: string | null) {
 }
 
 try {
+  await assertDisposableTestDatabase(db);
+  if (!allowLive) {
+    throw new Error(
+      "Refusing local webhook POST test without --live / PIOS_ALLOW_LIVE_TESTS=true."
+    );
+  }
   console.log("no secret:         ", await send(null), "(expect 401)");
   console.log("correct secret:    ", await send(config.TELEGRAM_WEBHOOK_SECRET), "(expect 200)");
   console.log("same update again: ", await send(config.TELEGRAM_WEBHOOK_SECRET), "(expect 200)");
@@ -41,6 +60,8 @@ try {
 } finally {
   await db
     .delete(telegramMessages)
-    .where(inArray(telegramMessages.text, ["webhook test", "You said: webhook test"]));
-  await pool.end();
+    .where(inArray(telegramMessages.text, ["webhook test", "You said: webhook test"]))
+    .catch(() => {});
+  await pool.end().catch(() => {});
+  fetchTrap?.restore();
 }

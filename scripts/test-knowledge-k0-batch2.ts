@@ -243,9 +243,10 @@ await test("5. extractDocument enforces centralized 20 MB Telegram default and 5
 });
 
 await test("6. downloadTelegramFile rejects >20 MB metadata, Content-Length, and streaming bytes without live HTTP", async () => {
+  const TEST_BOT_TOKEN = "123456789:SYNTHETIC_TEST_TOKEN_0123456789abcdef";
   await assert.rejects(
     () =>
-      downloadMod.downloadTelegramFile("tok", "f1", async () => ({
+      downloadMod.downloadTelegramFile(TEST_BOT_TOKEN, "f1", async () => ({
         file_path: "documents/huge.pdf",
         file_size: 20 * MB + 1,
       })),
@@ -260,7 +261,7 @@ await test("6. downloadTelegramFile rejects >20 MB metadata, Content-Length, and
   try {
     await assert.rejects(
       () =>
-        downloadMod.downloadTelegramFile("tok", "f2", async () => ({
+        downloadMod.downloadTelegramFile(TEST_BOT_TOKEN, "f2", async () => ({
           file_path: "documents/spoof-size.pdf",
         })),
       /20 MB.*Telegram incoming files/
@@ -283,7 +284,7 @@ await test("6. downloadTelegramFile rejects >20 MB metadata, Content-Length, and
   try {
     await assert.rejects(
       () =>
-        downloadMod.downloadTelegramFile("tok", "f3", async () => ({
+        downloadMod.downloadTelegramFile(TEST_BOT_TOKEN, "f3", async () => ({
           file_path: "documents/stream-over.pdf",
         })),
       /20 MB.*Telegram incoming files/
