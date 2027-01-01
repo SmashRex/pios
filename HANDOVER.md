@@ -1,5 +1,80 @@
 # PIOS Engineering Handover
 
+## Document Intelligence Phase K0 Finalization: Manual Verification Handover — 2027-01-01
+
+- **Status:** **`K0 ENGINEERING COMPLETE OFFLINE; FORMAL K0 CLOSURE & K1 DDL BLOCKED PENDING OWNER MANUAL VERIFICATION / DECISIONS`** (`0` runtime `src/` changes, `0` DB writes/migrations, `.env` untouched, **K1 NOT started**, `NO_GIT` workspace).
+- **New Handover Artifacts Created:**
+  - `PIOS_K0_MANUAL_VERIFICATION_GUIDE.md` — Complete owner verification manual organized into **Categories A–D** (Automated Completed, Manual Verification Required, Genuine Technical Issues, Owner Decisions `DEC-K0-01`–`DEC-K0-05`) and **Test Groups 1–6** (`20` formatted procedures: `MAN-DB-01`–`03`, `MAN-OAUTH-01`–`04`, `MAN-DRV-01`–`04`, `MAN-TMP-01`–`02`, `MAN-AI-01`–`03`, `MAN-TG-01`–`04`), plus Appendix A Drizzle SHA-256 checksums.
+  - `PIOS_K0_MANUAL_VERIFICATION_TRACKER.md` — Central owner status register covering all `20` manual tests (`8` `READY FOR MANUAL TEST`, `12` `BLOCKED` on future K1/K4/K6 code; `0` marked `PASS` without live evidence).
+- **Clean Separation of Blockers vs Unimplemented K1–K6 Scope:**
+  - **Already completed & automated-verified (`PASS`):** K0 constants/contracts (`CAP-001`–`CAP-090`), `DisabledR2BlobStore` / `R2_STATUS`, `20 MB`/`50 MB`/`5 files`/`200 MB` limits, UTF-16/HTML `splitTelegramMessage` + `replyAndStore`, `G-02` privacy gating + secret redaction, `AI_ALLOW_PAID_MODELS=false`, Phase 3/5/6/Safety tests, `npm run build`, and `npm run lint`.
+  - **Immediately actionable by owner (`READY FOR MANUAL TEST`):** `MAN-DB-01`–`03` (read-only Neon SQL inspection), `MAN-OAUTH-01` (Google Cloud Console Drive API + Audience + `drive.file` check), `MAN-AI-01`–`02` (live free Gemini/OpenRouter + `G-02`/DB retrieval check), and `MAN-TG-01`–`02` (live `<=20 MB` / `>4096` char Telegram delivery).
+  - **Genuine technical blockers:** `OPS-03` (Drizzle `0000`–`0018` vs orphan `0009_high_hellion.sql`, `0009_snapshot.json` mismatch, missing `0010`–`0018` snapshots, out-of-band `0012`–`0018` SQL), `OPS-04`, `NEW-02` (`v22.24.0` vs `24.x`), plus unimplemented K1–K6 modules (`/tmp` scratch code, Google Drive client, `tsvector`/`pg_trgm`/`pgvector`, `sendDocument`).
+- **Conditional K1 Continuation Gate:** Do **not** begin K1 DDL until **`MAN-DB-01`–`03`** output is returned and **`DEC-K0-01` (`OPS-03` reconciliation)** is resolved. Once `MAN-DB-01`–`03` and `DEC-K0-01`–`DEC-K0-03` are settled, K1 can start conditionally without blocking on K4 `pgvector` (`MAN-AI-03`) or K6 `sendDocument` (`MAN-TG-04`).
+
+## Document Intelligence Phase K0 Closure Investigation (Pre-K1 Gate Audit) — 2026-12-31
+
+- **Status:** **`BLOCKED BY OWNER/ENVIRONMENT`** (`NO_CODE_CHANGES` — investigation & documentation update only; **K1 NOT started**; **zero DB writes/migrations**; **zero `.env` modifications**; **NO_GIT** workspace).
+- **Live Neon DB Reconciliation (`OPS-03` / `OPS-04`):** **`BLOCKED` in this environment** — `.env` is absent and `DATABASE_URL` / `PIOS_TEST_DATABASE_URL` are `UNSET`, although `pg` (`pg.Client`) is installed. Zero live queries executed. Historical records (`HANDOVER.md:152,168`, `PIOS_REMEDIATION_ISSUE_TRACKER.md:61,194,304,339`) remain **unverified live (`Unresolved`)** pending owner-run read-only Neon SQL inspection:
+  - Repository inventory verified cleanly: `src/db/schema.ts` defines **`24` tables**, `drizzle/meta/_journal.json` lists **`19` entries (`0000`–`0018`, with `idx: 9` = `0009_conversational_context_and_playbooks`)**, `drizzle/*.sql` contains **`20` files** (`19` journaled + obsolete/duplicate `0009_high_hellion.sql` `CREATE TABLE "conversation_contexts"` with zero `src/` refs), and `drizzle/meta/` contains **only `0000`–`0009_snapshot.json`** (`0009_snapshot.json` matches `0009_high_hellion.sql`; `0010`–`0018` lack snapshots).
+  - Exact SHA-256 checksums recorded in `PIOS_DOCUMENT_INTELLIGENCE_ALIGNMENT_REVIEW.md` / closure report. Safe non-destructive reconciliation plan prepared (Neon branch snapshot → read-only hash & table parity check → isolate `0009_high_hellion.sql` after `OPS-04` confirmation → factual SQL journal backfill for `0012`–`0018` / verified `0009` + snapshot alignment without running blind `drizzle-kit migrate`).
+- **Locked Storage Architecture & Ephemeral `/tmp` Strategy:**
+  - **Google Drive (`drive.file`, 15 GB pooled free quota):** Persistent originals, edited versions, generated exports (PDF/DOCX/XLSX), and user document library.
+  - **Temporary Cloud Storage (`/tmp` per-job scratch):** Extraction/conversion intermediates ONLY (deleted in `finally {}`, startup sweeper, streaming I/O capped to `20 MB` Telegram / `50 MB` Drive, zero reliance across restarts; accounts for Render Free Web Service 512 MB RAM & ephemeral wipe on redeploy/15-min idle spin-down).
+  - **Neon PostgreSQL (1 GB free, hard stop):** Structured metadata, chunks/knowledge records, evidence, relationships, version metadata, FTS (`tsvector`/`pg_trgm`), and planned 768-dim `pgvector`.
+  - **Cloudflare R2:** Locked **`DISABLED_PENDING_ZERO_COST_VERIFICATION`** (card-on-file requirement violates ₦0 budget).
+  - **Telegram Export Returnability:** Outgoing `sendDocument` supports up to `50 MB` (`0` `sendDocument` calls exist yet in `src/telegram/`); K6 will save exports to Drive (`drive.file`) and deliver via `sendDocument` before `/tmp` cleanup.
+- **Google Drive OAuth Readiness (No client code yet):** Verified official Google Auth Platform rules: **`Personal`** mode (single creator account only, no 7-day expiry, no warning screen, $0, **irreversible** once chosen) vs **`External — In Production (Unverified)`** (no 7-day expiry after Testing→Production re-auth, clickable unverified warning, reversible, `drive.file` classified **non-sensitive** per-file scope avoiding CASA audit, **$0 / no Cloud Billing card** on Drive API Standard Tier) vs **`External — Testing`** (unsuitable 7-day refresh token expiry). Exact step-by-step owner setup checklist recorded.
+- **Zero-Cost AI & Embedding Strategy:** Preserves existing free Gemini + OpenRouter orchestrator (`Q3`). `gemini-embedding-001` free tier has product-improvement/training data caveat; Cloudflare Workers AI allows 10k Neurons/day; HF Inference Providers has $0 free monthly credits; local Q8 ONNX embeddings (~250–350 MB peak RAM) risk OOM on 512 MB free PaaS containers. **Provisional rule locked:** `public/general` may use verified free external AI/embeddings when enabled; `personal/confidential` stays on local PostgreSQL FTS (`tsvector`/`pg_trgm`); `highly_sensitive` never silently leaves approved boundary; `pgvector` (768-dim) remains planned for K4+ hybrid search.
+- **Exact Continuation Gate Before Closing K0 / Starting K1:**
+  1. Execute authorized read-only Neon inspection (`drizzle.__drizzle_migrations` + `information_schema.tables` + `public.conversation_contexts` count) and reconcile `OPS-03` + `0009_high_hellion.sql` safely.
+  2. Owner sign-off on: (a) Google Drive OAuth User Type (`Personal` vs `External Production Unverified`) & Google account setup; (b) confirmation that local/ephemeral `/tmp` + Drive (`drive.file`) satisfies working-storage needs without R2; (c) provisional privacy posture (`Q3`) keeping `personal`/`confidential`/`highly_sensitive` off free external embedding tiers.
+
+## Document Intelligence Phase K0 Batch 2: Closure Hardening, ₦0 Storage Lock & Long-Response Delivery — 2026-12-31
+
+- **Status:** **`PARTIAL` overall** (`K0 Batch 2` offline implementation & negative verification **`PASS`**; live Neon `OPS-03` read-only inspection **`BLOCKED`** due to unset `DATABASE_URL`/no `.env`; workspace still has **no `.git` directory**, so no commit hash exists). **K1 NOT started; zero DB writes/migrations; zero new packages; zero outbound HTTP.**
+- **Files created/modified in Batch 2:**
+  - Created: `src/knowledge/domain/adapters.ts`, `src/telegram/message-splitter.ts`, `scripts/test-knowledge-k0-batch2.ts`.
+  - Modified: `src/knowledge/domain/{constants,contracts,index}.ts`, `src/documents/{extract-document,download-telegram-file}.ts`, `src/telegram/{bot,store}.ts`, `src/intelligence/interaction/{conversation-service,response-formatter}.ts`, `scripts/{test-knowledge-k0,test-document-processing}.ts`, `PIOS_DOCUMENT_INTELLIGENCE_ALIGNMENT_REVIEW.md`, `PIOS_REMEDIATION_ISSUE_TRACKER.md`, `CHANGELOG.md`, `HANDOVER.md`.
+- **Key Batch 2 guarantees implemented:**
+  1. **`R2_STATUS = "DISABLED_PENDING_ZERO_COST_VERIFICATION"`:** `DisabledR2BlobStore` rejects `put/get/delete/exists` with `AdapterConfigurationError("r2", "r2_disabled", ...)` and `resolveActiveBlobStore()` rejects `null`, any `"r2"` store (even spoofed), and disabled backends without silent fallback.
+  2. **Source-aware file limits:** Telegram incoming capped at **20 MB** (no Local Bot API server; cannot be bypassed via `maxSingleFileBytes` override), Google Drive & `direct_approved` capped at **50 MB**, batch max **5 files** / **200 MB**. All `10 MB` strings in `extract-document.ts`, `download-telegram-file.ts`, and `bot.ts` replaced.
+  3. **Telegram long-response delivery:** `splitTelegramMessage()` splits UTF-16-safely and HTML-length-aware into `(i/N)\n` parts `<= 4,096` chars; `replyAndStore()` sends all parts in order, persists each part, and fails explicitly (`TelegramDeliveryError`) on non-parse errors. Silent `.slice(0, 3900/4000)` truncations removed from `GET_RESEARCH_INFORMATION` (`localDocSection` preserved in AI and fallback paths), `/docsearch`, and `applyStylePreferencesToText()`.
+  4. **Drive OAuth readiness documented:** Zero Drive OAuth code exists yet; single-owner production deployment must publish consent screen to *"In Production"* (unverified, `drive.file` scope, `<= 100` users, free) to avoid the 7-day *"Testing"* refresh-token expiry.
+- **Database reconciliation state:** Repository analysis completed (`24` tables in `schema.ts`, `19` journal entries `0000`–`0018`, `20` SQL files with obsolete orphan `0009_high_hellion.sql`, `OPS-03` internal tracker contradiction fixed factually while keeping `OPS-03` **`BLOCKED`**). Live Neon `drizzle.__drizzle_migrations` read-only verification could NOT run (`DATABASE_URL` unset in sandbox).
+- **Exact continuation point before closing K0 / starting K1:**
+  1. Run authorized read-only Neon check (`SELECT id, hash, created_at FROM drizzle.__drizzle_migrations ORDER BY id;` + check `information_schema.tables` for `0000`–`0018` + legacy `conversation_contexts`) and resolve `OPS-03`.
+  2. Owner decisions needed: (a) confirm zero-cost working/generated artifact storage alternative with Cloudflare R2 disabled (`local_dev_only` ephemeral temp + Drive, or another zero-card provider), (b) approve free-tier AI/embedding privacy posture (`Q3`), (c) perform manual Google Cloud OAuth Consent Screen (*"In Production"* unverified, `drive.file` scope) when authorizing Drive setup in K1+.
+
+## Document Intelligence Phase K0 Batch 1: Foundations, Privacy Hardening & ₦0 Alignment — 2026-12-31
+
+- **Status:** **`PARTIAL` overall** (`K0 Batch 1` code/contracts/offline hardening **`PASS`**; live Neon `OPS-03` + orphan `drizzle/0009_high_hellion.sql` reconciliation **`BLOCKED`** pending authorized read-only DB inspection). Kept strictly separate from the existing 7-phase PIOS remediation roadmap (`K0`–`K7` track). **Zero migrations created/run; zero new packages; `.env` untouched; zero secrets printed; zero outbound HTTP.**
+- **Git commit note:** This environment is **not** a Git repository (`git status --short` exits `128`: `fatal: not a git repository`), so no local commit hash could be created.
+- **Files created (5):**
+  1. `src/knowledge/domain/constants.ts` (9 domains, 4 sensitivities, 21 record types, 11 review states, 6 decision statuses, 6 authority levels, 10 epistemic states, 18 doc classes, `DEFAULT_KNOWLEDGE_LIMITS`).
+  2. `src/knowledge/domain/contracts.ts` (Zod schemas incl. `evidenceLinkSchema`, provider-independent `BlobStore`/`OriginalDocumentStore`/`TranscriptionAdapter`/`EmbeddingIndex` interfaces, `validateBatchLimits()`).
+  3. `src/knowledge/domain/privacy.ts` (`resolveMaxKnowledgeSensitivity()`, `resolveOutboundAiSensitivity()`, `redactSensitiveSecretsForAi()`).
+  4. `src/knowledge/domain/index.ts` (barrel export).
+  5. `scripts/test-knowledge-k0.ts` (8-test offline K0 verification suite).
+- **Files modified (4 + tracking docs):**
+  1. `src/telegram/bot.ts` (token redaction in primary `bot.catch()`, removed duplicate overwriting `bot.catch()`).
+  2. `src/intelligence/interaction/conversation-service.ts` (`summarizeDocumentPassages()` sensitivity gate + redaction + local fallback; `GET_RESEARCH_INFORMATION` withholds stored doc excerpts from standard AI prompts and labels them locally).
+  3. `src/intelligence/playbooks/registry.ts` (inline privacy-gate comment on `research-methodology`).
+  4. `PIOS_DOCUMENT_INTELLIGENCE_ALIGNMENT_REVIEW.md` (Addendum H: verified ₦0 free-tier facts/caveats, TinyASR evaluation, `gemini-embedding-01` replacement, K0 status).
+- **Key verified ₦0 caveats & repo corrections:**
+  - **Cloudflare R2:** 10 GB free, $0 egress, **BUT requires a valid payment method on file** and bills post-paid overages with no hard auto-stop cap — owner must approve before enabling, and K1 must include app-level quota circuit breakers + alerts.
+  - **Neon Free:** 1 GB/project, 100 CU-hrs/mo, 5 GB egress/mo, hard stop; supports `pgvector` natively (use MRL **768-dim** embeddings, not 3072-dim).
+  - **Google Drive API:** 15 GB pooled; OAuth *"Testing"* mode expires refresh tokens in **7 days** (switch to *"In Production"* unverified single-owner mode to avoid weekly re-auth).
+  - **Telegram Bot API:** Public `api.telegram.org` caps incoming `getFile` downloads at **20 MB**; 20–50 MB incoming files require a self-hosted Local Bot API server.
+  - **Embeddings:** `text-embedding-004` retired Jan 14, 2026; use **`gemini-embedding-001`** (free tier has same `verified_may_train` privacy caveat as free Gemini chat).
+  - **TinyASR:** Apache-2.0 CPU-only candidate (~30–38 MB INT4 model/language); evaluate accuracy/RAM on Nigerian-accented voice notes behind `TranscriptionAdapter` in K2.
+  - **Repo corrections:** `src/db/schema.ts` has **24** `pgTable(` definitions (not 19); `jszip` is in `devDependencies` only; `OPS-03` has an internal contradiction in `PIOS_REMEDIATION_ISSUE_TRACKER.md` (lines 61 vs 194) plus orphan `drizzle/0009_high_hellion.sql`.
+- **Minor edge case noted:** In `conversation-service.ts` `GET_RESEARCH_INFORMATION`, `${disclosure}\n\n${answer.text.slice(0, 3500)}${localDocSection}`.slice(0, 4000) could truncate `localDocSection` if `answer.text` approaches 3,500 chars; reserve explicit tail budget in a follow-up cleanup.
+- **Exact continuation point before K1:**
+  1. Run an authorized read-only inspection of live Neon `drizzle.__drizzle_migrations` and reconcile `OPS-03` + orphan `drizzle/0009_high_hellion.sql` **before** authoring any K1 migration.
+  2. Owner decision needed: (a) accept/decline Cloudflare R2 card-on-file for working storage (or defer to Drive/local fallback); (b) confirm privacy posture for `gemini-embedding-001` free tier vs local/deferred embeddings; (c) confirm whether incoming 20–50 MB files require a Local Bot API server.
+  3. Move `jszip` to `dependencies` if runtime DOCX creation/editing is added in K1+.
+
 ## Phase 6 Defect-Fix Pass: Safety, Conversation Integrity & AI Reliability — 2026-12-31
 
 - **Status:** **`IMPLEMENTED & VERIFIED OFFLINE — PARTIAL overall`** (awaiting external human/third-party audit, live providers/Telegram replay, Node `24.x`, and Phase 7) — **Phase 7 NOT started**; **no Git commands executed**; `.env` untouched; zero secrets or `DATABASE_URL` printed; zero live Gemini/OpenRouter/Telegram/Resend calls.

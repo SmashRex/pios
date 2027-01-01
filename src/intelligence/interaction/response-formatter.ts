@@ -56,7 +56,7 @@ export function applyStylePreferencesToText(
     result = result.replace(DECORATIVE_EMOJI_RE, "");
     result = result.replace(/\*\*\s+/g, "**");
   }
-  return result.trim().slice(0, TELEGRAM_SAFE_LIMIT);
+  return result.trim();
 }
 
 /**

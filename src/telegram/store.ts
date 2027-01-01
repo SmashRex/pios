@@ -3,6 +3,7 @@ import { db } from "../db/client.js";
 import { telegramMessages } from "../db/schema.js";
 import { isOverlapped } from "./track-overlapping-messages.js";
 import { toTelegramHtml } from "../intelligence/interaction/response-formatter.js";
+import { splitTelegramMessage, TELEGRAM_HARD_MAX_CHARS } from "./message-splitter.js";
 
 export class TelegramDeliveryError extends Error {
   constructor(message: string) {
@@ -32,9 +33,9 @@ export async function saveIncoming(ctx: Context): Promise<boolean> {
   return rows.length > 0;
 }
 
-
-// Sends a reply and saves it, so later replies to it can be understood.
-// The reply quotes the original message only when messages overlapped.
+// Sends a reply (splitting safely if longer than Telegram's 4,096-character limit)
+// and saves every sent part so later replies can be understood.
+// Only the first part quotes the original message when messages overlapped.
 export async function replyAndStore(
   ctx: Context,
   text: string,
@@ -45,51 +46,73 @@ export async function replyAndStore(
   const quote = Boolean(
     incomingMessageId && chatId && isOverlapped(chatId, incomingMessageId)
   );
+  const useHtml = !options.plainText && text.includes("**");
+  const chunks = splitTelegramMessage(text, { htmlMode: useHtml });
 
-  const baseOptions = {
-    ...(options.disableLinkPreview ? { link_preview_options: { is_disabled: true } } : {}),
-    ...(quote && incomingMessageId
-      ? {
-          reply_parameters: {
-            message_id: incomingMessageId,
-            allow_sending_without_reply: true,
-          },
+  let firstSent: Awaited<ReturnType<Context["reply"]>> | undefined;
+  for (let i = 0; i < chunks.length; i += 1) {
+    const chunk = chunks[i]!;
+    const shouldQuote = quote && i === 0 && Boolean(incomingMessageId);
+    const chunkOptions = {
+      ...(options.disableLinkPreview ? { link_preview_options: { is_disabled: true } } : {}),
+      ...(shouldQuote
+        ? {
+            reply_parameters: {
+              message_id: incomingMessageId!,
+              allow_sending_without_reply: true,
+            },
+          }
+        : {}),
+    };
+
+    let sent;
+    try {
+      const renderedHtml = useHtml && chunk.includes("**") ? toTelegramHtml(chunk) : null;
+      if (renderedHtml && renderedHtml.length <= TELEGRAM_HARD_MAX_CHARS) {
+        try {
+          sent = await ctx.reply(renderedHtml, {
+            ...chunkOptions,
+            parse_mode: "HTML",
+          });
+        } catch (htmlErr) {
+          const msg = htmlErr instanceof Error ? htmlErr.message : String(htmlErr);
+          const isParseError = /can't parse entities|unsupported start tag|unexpected end tag|parse|entity|html/i.test(msg);
+          if (!isParseError) {
+            throw htmlErr;
+          }
+          const fallbackPlain = chunk.replace(/\*\*([^*\n]+)\*\*/g, "$1");
+          sent = await ctx.reply(fallbackPlain, chunkOptions);
         }
-      : {}),
-  };
-
-  let sent;
-  try {
-    if (options.plainText || !text.includes("**")) {
-      sent = await ctx.reply(text, baseOptions);
-    } else {
-      try {
-        sent = await ctx.reply(toTelegramHtml(text), {
-          ...baseOptions,
-          parse_mode: "HTML",
-        });
-      } catch {
-        sent = await ctx.reply(text.replace(/\*\*([^*\n]+)\*\*/g, "$1"), baseOptions);
+      } else {
+        const plainChunk = useHtml ? chunk.replace(/\*\*([^*\n]+)\*\*/g, "$1") : chunk;
+        sent = await ctx.reply(plainChunk, chunkOptions);
       }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : "Telegram send failed";
+      throw new TelegramDeliveryError(
+        chunks.length > 1
+          ? `Telegram send failed on part ${i + 1}/${chunks.length}: ${reason}`
+          : reason
+      );
     }
-  } catch (err) {
-    throw new TelegramDeliveryError(err instanceof Error ? err.message : "Telegram send failed");
+
+    if (!firstSent) firstSent = sent;
+
+    try {
+      await db
+        .insert(telegramMessages)
+        .values({
+          direction: "out",
+          chatId: sent.chat.id,
+          messageId: sent.message_id,
+          replyToMessageId: shouldQuote ? (incomingMessageId ?? null) : null,
+          text: chunk,
+        })
+        .onConflictDoNothing();
+    } catch (err) {
+      console.warn("[telegram] outgoing message delivered but persistence failed:", (err as Error).message);
+    }
   }
 
-  try {
-    await db
-      .insert(telegramMessages)
-      .values({
-        direction: "out",
-        chatId: sent.chat.id,
-        messageId: sent.message_id,
-        replyToMessageId: quote ? (incomingMessageId ?? null) : null,
-        text,
-      })
-      .onConflictDoNothing();
-  } catch (err) {
-    console.warn("[telegram] outgoing message delivered but persistence failed:", (err as Error).message);
-  }
-
-  return sent;
+  return firstSent!;
 }

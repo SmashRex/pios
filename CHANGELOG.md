@@ -2,6 +2,92 @@
 
 This summarizes repository changes, migrations, and the exact verification scope (offline unit/black-box, isolated DB, or live probe) for each milestone.
 
+## 2027-01-01 — Document Intelligence Phase K0 Finalization: Manual Verification Handover
+
+**Status:** **`K0 OFFLINE COMPLETE; FORMAL CLOSURE & K1 START PENDING OWNER MANUAL VERIFICATION / DECISIONS`** (`0` `src/` edits, `0` DB mutations, `.env` untouched, **K1 NOT started**, workspace remains `NO_GIT`).
+
+### Changes applied
+- Created `PIOS_K0_MANUAL_VERIFICATION_GUIDE.md` categorizing all outstanding K0 items (**A** Automated Completed, **B** Manual Verification Required, **C** Genuine Technical Blockers, **D** Owner Decisions `DEC-K0-01`–`DEC-K0-05`) and specifying **20 structured manual verification procedures** across **Test Groups 1–6** (`MAN-DB-01`–`03`, `MAN-OAUTH-01`–`04`, `MAN-DRV-01`–`04`, `MAN-TMP-01`–`02`, `MAN-AI-01`–`03`, `MAN-TG-01`–`04`) plus Drizzle SHA-256 reference digests (Appendix A).
+- Created `PIOS_K0_MANUAL_VERIFICATION_TRACKER.md` tracking all `20` manual checks with strict allowed statuses (`8` `READY FOR MANUAL TEST`, `12` `BLOCKED` pending K1/K4/K6 implementation; zero fake passes).
+- Synchronized `PIOS_DOCUMENT_INTELLIGENCE_ALIGNMENT_REVIEW.md` (Section `H.4`), `HANDOVER.md`, and `PIOS_REMEDIATION_ISSUE_TRACKER.md` (preserving all 90 capability IDs, 85 issue IDs, and 7 remediation phases).
+
+### Verification re-confirmed after documentation edits (Node `v22.24.0`, `0` outbound HTTP)
+- All offline verification suites (`test-knowledge-k0`, `test-knowledge-k0-batch2`, `test-document-processing`, `test-telegram-command-routing`, `test-phase2-dispatcher-and-free-only`, `test-ai-infrastructure`, `test:phase3`, `test:phase5`, `test:phase6`, `test:safety`), `npm run build`, and `npm run lint` re-executed and exited `0` (detailed outputs recorded in `PIOS_K0_MANUAL_VERIFICATION_GUIDE.md` and final report).
+
+## 2026-12-31 — Document Intelligence Phase K0 Closure Investigation (Pre-K1 Gate Audit)
+
+**Status:** **`BLOCKED BY OWNER/ENVIRONMENT`** (`0` runtime `src/` changes, `0` DB migrations/writes, `.env` untouched, **K1 NOT started**, workspace remains `NO_GIT`).
+
+### Investigation & documentation updates (`PIOS_DOCUMENT_INTELLIGENCE_ALIGNMENT_REVIEW.md`, `HANDOVER.md`, `PIOS_REMEDIATION_ISSUE_TRACKER.md`)
+- **Database & Drizzle reconciliation audit:**
+  - Verified `DATABASE_URL` / `PIOS_TEST_DATABASE_URL` are `UNSET` and `.env` is absent in sandbox (`pg` driver present; live Neon inspection remains **`BLOCKED`** / **`Unresolved`**).
+  - Audited all `20` `.sql` files in `drizzle/`, `drizzle/meta/_journal.json` (`19` entries `0000`–`0018`), `drizzle/meta/0000`–`0009_snapshot.json` (confirming `0009_snapshot.json` tracks `0009_high_hellion.sql` `conversation_contexts`, and `0010`–`0018` have no snapshot files), and `src/db/schema.ts` (`24` tables matching `0000`–`0018`). Recorded exact non-destructive read-only Neon check & journal backfill strategy without modifying DB state.
+- **Storage & ephemeral `/tmp` lock:**
+  - Locked split across Google Drive (`drive.file` persistent library/exports/versions), ephemeral `/tmp` (per-job scratch only, `finally {}` cleanup + streaming I/O within `20 MB`/`50 MB` ceilings, accounts for Render Free Web Service 512 MB RAM & 15-min idle wipe), Neon PostgreSQL (metadata/knowledge/evidence/FTS/planned 768-dim `pgvector`), and Cloudflare R2 (`DISABLED_PENDING_ZERO_COST_VERIFICATION`, no card). Verified `0` `sendDocument` implementations exist in `src/telegram/` ahead of K6 export work.
+- **Google Drive OAuth & zero-cost embeddings:**
+  - Documented exact Google Auth Platform comparison (`Personal` irreversible single-creator mode vs `External Testing` 7-day expiry vs `External In Production Unverified`, `drive.file` non-sensitive classification, `$0` / no Cloud Billing card on Drive API Standard Tier).
+  - Evaluated free embedding limits/constraints (`gemini-embedding-001` free-tier data-use caveat, Cloudflare Workers AI 10k Neurons/day, HF Inference Providers `$0` free monthly credits, local Q8 ONNX ~250–350 MB peak RAM vs 512 MB PaaS limit) and locked the provisional `public`/`personal`/`confidential`/`highly_sensitive` routing boundary.
+
+## 2026-12-31 — Document Intelligence Phase K0 Batch 2: Closure Hardening, Zero-Cost Storage Lock & Long-Response Delivery
+
+**Status:** **`PARTIAL` overall** (offline code/contracts/limits/splitting/adapter hardening **`PASS`**; live Neon `OPS-03` read-only inspection **`BLOCKED`** due to unset `DATABASE_URL` and absent `.env`; workspace remains **non-Git** (`NO_GIT`) so no commit hash was created). **K1 NOT started; zero DB writes/migrations; zero new packages; `.env` untouched; zero secrets printed; zero outbound HTTP.**
+
+### Changes applied
+- **Zero-cost storage lock & adapter contracts (`src/knowledge/domain/{constants,contracts,adapters,index}.ts`):**
+  - Locked `R2_STATUS = "DISABLED_PENDING_ZERO_COST_VERIFICATION"`, implemented `DisabledR2BlobStore` (every operation throws `AdapterConfigurationError("r2", "r2_disabled", ...)` without silent fallback) and `resolveActiveBlobStore()` (refuses `null`, any `"r2"` backend even if spoofed `isEnabled()=true`, or disabled non-R2 stores).
+  - Added `isConfigured()` / `isEnabled()` contract methods and clean offline placeholders (`createUnconfiguredGoogleDriveStore`, `createUnavailableTranscriptionAdapter`, `createUnconfiguredEmbeddingIndex`) that never contact external APIs or silently fall back.
+- **Source-aware file-size policy (`src/knowledge/domain/{constants,contracts}.ts`, `src/documents/{extract-document,download-telegram-file}.ts`, `src/telegram/bot.ts`, `scripts/test-document-processing.ts`):**
+  - Centralized `DEFAULT_KNOWLEDGE_LIMITS`: **20 MB** max for Telegram incoming files (`telegramMaxFileBytes`, no Local Bot API server), **50 MB** max for Google Drive & other approved sources (`otherSourceMaxFileBytes`), **5 files** and **200 MB** combined batch ceilings.
+  - Updated `validateBatchLimits()` (clamps caller overrides above source ceiling; fails closed to `"telegram"` 20 MB when `source` omitted), `extractDocument(..., { source })`, `downloadTelegramFile()`, and `bot.ts` to replace scattered `10 MB` strings/constants with source-aware limits and clear messages.
+- **Telegram long-response splitting (`src/telegram/{message-splitter,store,bot}.ts`, `src/intelligence/interaction/{conversation-service,response-formatter}.ts`):**
+  - Created UTF-16-safe, HTML-length-aware `splitTelegramMessage()` reserving headroom for `(i/N)\n` part headers so every delivered part fits `<= 4,096` characters in both plain and HTML modes.
+  - Updated `replyAndStore()` to deliver split parts sequentially, persist every chunk to `telegram_messages`, and only fall back from HTML on parse/entity errors (re-throwing network/429 failures as `TelegramDeliveryError`).
+  - Removed silent tail truncation from `GET_RESEARCH_INFORMATION` (now preserves `localDocSection` both on AI synthesis and fallback), `/docsearch`, and `applyStylePreferencesToText()`.
+- **Database reconciliation & Google Drive OAuth investigation (`PIOS_DOCUMENT_INTELLIGENCE_ALIGNMENT_REVIEW.md`, `PIOS_REMEDIATION_ISSUE_TRACKER.md`):**
+  - Documented full repository reconciliation: `src/db/schema.ts` has `24` tables, `_journal.json` has `19` entries (`0000`–`0018`), `drizzle/` has `20` `.sql` files with obsolete orphan `0009_high_hellion.sql` (`conversation_contexts`, zero `src/` refs, historically recorded in `neondb`'s `drizzle.__drizzle_migrations` + empty table noted under `OPS-04`). Identified `OPS-03` tracker inconsistency (line 194 vs lines 61/304/339).
+  - Documented Google Drive OAuth readiness: zero Drive OAuth code exists yet; *"Testing"* mode expires refresh tokens in 7 days vs unverified *"In Production"* (`drive.file` sensitive scope, 100-user cap, ₦0 cost).
+- **Tests (`scripts/test-knowledge-k0-batch2.ts`, `scripts/test-knowledge-k0.ts`, `scripts/test-document-processing.ts`):**
+  - Added 9-test Batch 2 closure & negative-bypass suite (`scripts/test-knowledge-k0-batch2.ts`) and updated Test 5 in `test-knowledge-k0.ts` + oversized assertion in `test-document-processing.ts`.
+
+### Verification summary (Node `v22.24.0`, `0` outbound HTTP)
+- `npx tsx scripts/test-knowledge-k0.ts`: exit `0` — **`8/8 PASS`**.
+- `npx tsx scripts/test-knowledge-k0-batch2.ts`: exit `0` — **`9/9 PASS`**.
+- `npx tsx scripts/test-document-processing.ts`: exit `0` — **`PASS`**.
+- `npx tsx scripts/test-telegram-command-routing.ts`: exit `0` — **`15/15 PASS`**.
+- `npx tsx scripts/test-phase2-dispatcher-and-free-only.ts`: exit `0` — **`9/9 PASS`**.
+- `npm run test:phase3`: exit `0` — **`PASS`**.
+- `npm run test:phase5`: exit `0` — **`15/15 PASS`**.
+- `npm run test:phase6`: exit `0` — **`73` rows (`58 PASS, 0 FAIL, 0 DIAGNOSTIC_KNOWN_DEFERRED, 15 DIAGNOSTIC_NOW_PASSING`)**.
+- `npm run test:safety`: exit `0` — **`22 + 5 + 11 + 8` PASS**.
+- `compile_applet` & `lint_applet`: **PASS** (exit `0` after final doc edits).
+- **Live DB read-only inspection:** **BLOCKED** (`DATABASE_URL` unset, `.env` absent in sandbox).
+
+## 2026-12-31 — Document Intelligence Phase K0 Batch 1: Foundations, Privacy Hardening & ₦0 Infrastructure Alignment
+
+**Status:** **`PARTIAL` overall** (`K0 Batch 1` code/contracts/offline hardening **`PASS`**; live Neon `OPS-03` + orphan `drizzle/0009_high_hellion.sql` reconciliation **`BLOCKED`** pending authorized read-only DB inspection; no `.git` repository in this environment so local commit could not be created). **Kept strictly separate from the existing 7-phase PIOS remediation roadmap (`K0`–`K7` track). Zero DB migrations created or executed; zero new dependencies; `.env` untouched; zero secrets printed; zero outbound HTTP.**
+
+### Changes applied
+- **New K0 domain contracts (`src/knowledge/domain/`):**
+  - `src/knowledge/domain/constants.ts`: Canonical K0 constants matching the 90-capability vision (`9` `KNOWLEDGE_DOMAINS`, `4` `SENSITIVITY_LEVELS` + `SENSITIVITY_TO_AI_TIER`, `21` `KNOWLEDGE_RECORD_TYPES`, `11` `REVIEW_LIFECYCLE_STATES`, `6` `DECISION_STATUSES`, `6` `SOURCE_AUTHORITY_LEVELS`, `10` `EPISTEMIC_STATES`, `18` `DOCUMENT_CLASS_LABELS`, and `DEFAULT_KNOWLEDGE_LIMITS`: 50 MB max single file, 20 MB public Telegram `getFile` cap, 5 files/batch, 200 MB combined batch, 30-day deleted-file recovery, 7 daily / 4 weekly backups).
+  - `src/knowledge/domain/contracts.ts`: Zod schemas (`evidenceLinkSchema` requiring ≥1 concrete source pointer, `knowledgeRecordHeaderSchema`, `decisionDetailsSchema`, `commitmentDetailsSchema`, `goalDetailsSchema`, `actionProposalHeaderSchema`), provider-independent interfaces (`BlobStore`, `OriginalDocumentStore`, `TranscriptionAdapter`, `EmbeddingIndex`), and `validateBatchLimits()` enforcing the 20 MB public Telegram cap unless `usingLocalTelegramBotApi: true`.
+  - `src/knowledge/domain/privacy.ts`: `resolveMaxKnowledgeSensitivity()` (unclassified defaults to `"personal"`, unknown label fails closed to `"confidential"`), `resolveOutboundAiSensitivity()` (`highly_sensitive` sets `externalAiPermitted: false`), and `redactSensitiveSecretsForAi()` (strips `AIza*`, `sk-or-v1-*`, `sk-*`, `re_*`, Telegram bot tokens, `Bearer *`, `postgres(ql)://`).
+  - `src/knowledge/domain/index.ts`: Barrel export.
+- **Privacy & error-logging hardening (`src/telegram/bot.ts`, `src/intelligence/interaction/conversation-service.ts`, `src/intelligence/playbooks/registry.ts`):**
+  - `src/telegram/bot.ts` (`OPS-02`): Redacted bot tokens (`[REDACTED_BOT_TOKEN]`) in the primary `bot.catch()` handler and removed the redundant second `bot.catch()` that was overwriting the 409-polling-conflict handler.
+  - `src/intelligence/interaction/conversation-service.ts` (`G-02`): Hardened `summarizeDocumentPassages()` to redact secrets, compute `resolveOutboundAiSensitivity({ hasStoredDocumentExcerpts: true })`, pass `tier: "heavy"`, `task: "document_analysis"`, `sensitivity: privacyGate.sensitivity`, `requiredCapabilities: ["documentAnalysis"]` with untrusted-data framing, and fail closed to local excerpts with honest privacy disclosure when no verified no-train model exists. Hardened `GET_RESEARCH_INFORMATION` to withhold raw stored document excerpts from `"standard"` outbound AI prompts, redact `deepResult.extractedText`, and append local matches separately labeled `**Local stored document matches (withheld from external AI for privacy):**`.
+  - `src/intelligence/playbooks/registry.ts`: Kept `research-methodology` at `sensitivity: "standard"` for public research with an inline comment documenting dynamic withholding of stored document excerpts in `conversation-service.ts`.
+- **Documentation & tests (`PIOS_DOCUMENT_INTELLIGENCE_ALIGNMENT_REVIEW.md`, `scripts/test-knowledge-k0.ts`):**
+  - Appended **Addendum H** documenting verified 2026 ₦0 free-tier limits/caveats (Neon 1 GB + native `pgvector` using MRL-768, Cloudflare R2 card-on-file & uncapped overage caveat, Google Drive 15 GB + 7-day OAuth *"Testing"* expiry caveat, Telegram 20 MB public `getFile` cap vs 50 MB Local Bot API, TinyASR Apache-2.0 CPU-only candidate, `gemini-embedding-01` replacing retired `text-embedding-004`).
+  - Added offline 8-test K0 suite `scripts/test-knowledge-k0.ts` (constants, sensitivity truth table, secret redaction, evidence link schema, batch limits, `summarizeDocumentPassages` & `GET_RESEARCH_INFORMATION` privacy regressions, single redacted `bot.catch()`).
+
+### Verification summary (Node `v22.24.0`, `0` outbound HTTP)
+- Pre-edit baseline passed (`test-phase2-dispatcher-and-free-only.ts`, `test-document-processing.ts`, `test-phase5-playbook-architecture.ts`: exit `0`).
+- `npx tsx scripts/test-knowledge-k0.ts`: exit `0` — **`8/8 PASS` (`0` outbound HTTP)**.
+- `npm run test:phase3 && npm run test:phase5 && npm run test:phase6`: exit `0` — **`73` Phase 6 rows (`58 PASS, 0 FAIL, 0 DIAGNOSTIC_KNOWN_DEFERRED, 15 DIAGNOSTIC_NOW_PASSING`)**.
+- `npx tsx scripts/test-phase2-dispatcher-and-free-only.ts && npx tsx scripts/test-document-processing.ts && npx tsx scripts/test-telegram-command-routing.ts && npm run test:safety`: exit `0` (`15` Telegram routing, `22 + 5 + 11 + 8` safety checks, `0` outbound HTTP).
+- `compile_applet` & `lint_applet`: **PASS** (exit `0`; `tsc --noEmit` and `tsc --noEmit -p scripts/tsconfig.json` clean).
+- **Database verification:** **Not run** (zero DB schema/query changes; live Neon `OPS-03` reconciliation blocked in sandbox).
+
 ## 2026-12-31 — Phase 6 Defect-Fix Pass: Safety, Conversation Integrity & AI Reliability
 
 **Status:** **`IMPLEMENTED & VERIFIED OFFLINE — PARTIAL overall`** (same-agent verification; external human audit, live provider/Telegram replay, and Node `24.x` remain pending). Moved 12 `DEFERRED` rows (`I-01`, `I-02`, `E-02`, `N-01`, `NEW-03`, `P1-D01`–`P1-D06`, `P1-D08`) to **`IMPLEMENTED, NOT VERIFIED`**; kept `C-02`, `C-07`, `E-06` as `IMPLEMENTED, NOT VERIFIED`, `N-10` as `PARTIALLY RESOLVED`, and `E-03` as `VERIFIED`. **Phase 7 not started; no Git commands executed; `.env` untouched; zero secrets printed.**

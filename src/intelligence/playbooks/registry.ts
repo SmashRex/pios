@@ -123,6 +123,8 @@ export const PLAYBOOK_REGISTRY: readonly PlaybookRegistryEntry[] = [
       task: "research_synthesis",
       requiredCapabilities: ["reasoning"],
       minimumTier: "heavy",
+      // Public news/web research may use standard free-tier models; when stored owner document
+      // matches are present, conversation-service.ts withholds doc excerpts from standard-tier prompts.
       sensitivity: "standard",
       outputContract: "text",
       canDefer: true,

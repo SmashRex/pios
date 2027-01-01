@@ -3,7 +3,18 @@ import path from "node:path";
 import { extractRawText } from "mammoth";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
-export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
+import {
+  DEFAULT_KNOWLEDGE_LIMITS,
+  formatBytesAsMb,
+  formatIngestionSourceLabel,
+  getMaxFileBytesForSource,
+  type IngestionSource,
+} from "../knowledge/domain/constants.js";
+
+export const MAX_TELEGRAM_DOCUMENT_BYTES = DEFAULT_KNOWLEDGE_LIMITS.telegramMaxFileBytes;
+export const MAX_NON_TELEGRAM_DOCUMENT_BYTES = DEFAULT_KNOWLEDGE_LIMITS.otherSourceMaxFileBytes;
+/** Fail-closed default ceiling matches Telegram's 20 MB incoming file limit. */
+export const MAX_DOCUMENT_BYTES = MAX_TELEGRAM_DOCUMENT_BYTES;
 export const MAX_DOCUMENT_PAGES = 100;
 export const MAX_EXTRACTED_CHARACTERS = 250_000;
 
@@ -83,12 +94,17 @@ async function extractPdf(buffer: Buffer): Promise<{ text: string; pageCount: nu
 export async function extractDocument(
   filenameInput: string,
   declaredType: string,
-  buffer: Buffer
+  buffer: Buffer,
+  options?: { source?: IngestionSource }
 ): Promise<ExtractedDocument> {
+  const source: IngestionSource = options?.source ?? "telegram";
+  const maxBytes = getMaxFileBytesForSource(source);
   const filename = normalizeFilename(filenameInput);
   if (buffer.byteLength === 0) throw new Error("The uploaded document is empty");
-  if (buffer.byteLength > MAX_DOCUMENT_BYTES) {
-    throw new Error(`Document exceeds the ${MAX_DOCUMENT_BYTES}-byte limit`);
+  if (buffer.byteLength > maxBytes) {
+    throw new Error(
+      `Document exceeds the ${formatBytesAsMb(maxBytes)} (${maxBytes}-byte) limit for ${formatIngestionSourceLabel(source)}`
+    );
   }
   const mediaType = detectType(filename, declaredType);
   let rawText: string;

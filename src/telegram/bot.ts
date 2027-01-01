@@ -17,7 +17,8 @@ import { formatWatchListResponse } from "../intelligence/interaction/response-fo
 import { linkMessageToEntity } from "./message-entity-links.js";
 import { formatAiStatusReport } from "./ai-status.js";
 import { downloadTelegramFile } from "../documents/download-telegram-file.js";
-import { MAX_DOCUMENT_BYTES } from "../documents/extract-document.js";
+import { formatBytesAsMb } from "../knowledge/domain/constants.js";
+import { MAX_TELEGRAM_DOCUMENT_BYTES } from "../documents/extract-document.js";
 import {
   deleteStoredDocument,
   excerptAroundMatch,
@@ -157,7 +158,10 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
       );
       return;
     }
-    console.error("[telegram] update processing failed:", description.slice(0, 500));
+    const safeDesc = description
+      .replace(/\b\d{8,12}:[A-Za-z0-9_-]{30,}\b/g, "[REDACTED_BOT_TOKEN]")
+      .slice(0, 500);
+    console.error("[telegram] update processing failed:", safeDesc);
   });
 
   // 1. Only the owner's chat may use the bot. Everyone else is ignored.
@@ -387,7 +391,7 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
               `${document.filename} (${document.id})\n${excerptAroundMatch(document.excerpt, query)}`
           )
           .join("\n\n");
-        return deps.replyAndStore(ctx, reply.slice(0, 3900));
+        return deps.replyAndStore(ctx, reply);
       } catch (error) {
         const message =
           error instanceof Error && /between 2 and 120/.test(error.message)
@@ -689,8 +693,11 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
       return deps.replyAndStore(ctx, "Document processing is disabled. Enable DOCUMENTS_ENABLED after reviewing the storage/privacy settings.");
     }
     const document = ctx.message.document;
-    if (document.file_size && document.file_size > MAX_DOCUMENT_BYTES) {
-      return deps.replyAndStore(ctx, "That document exceeds the 10 MB size limit.");
+    if (document.file_size && document.file_size > MAX_TELEGRAM_DOCUMENT_BYTES) {
+      return deps.replyAndStore(
+        ctx,
+        `That document exceeds the ${formatBytesAsMb(MAX_TELEGRAM_DOCUMENT_BYTES)} limit for Telegram incoming files.`
+      );
     }
     try {
       const buffer = await deps.downloadDocument(
@@ -752,13 +759,9 @@ export function buildBot(overrides: Partial<BotDependencies> = {}) {
       );
       return deps.replyAndStore(
         ctx,
-        "I couldn't process that document. Check that it is a supported TXT, text-based PDF or DOCX file under 10 MB."
+        `I couldn't process that document. Check that it is a supported TXT, text-based PDF or DOCX file under ${formatBytesAsMb(MAX_TELEGRAM_DOCUMENT_BYTES)} (Telegram incoming limit).`
       );
     }
-  });
-
-  bot.catch((err) => {
-    console.error("Telegram bot error:", err.message);
   });
 
   return bot;

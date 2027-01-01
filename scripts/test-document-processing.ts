@@ -81,7 +81,7 @@ async function main(): Promise<void> {
   );
   await assert.rejects(
     extractDocument("large.txt", "text/plain", Buffer.alloc(MAX_DOCUMENT_BYTES + 1)),
-    /byte limit/
+    /20 MB.*limit for Telegram incoming files/
   );
   await assert.rejects(
     extractDocument("binary.txt", "text/plain", Buffer.from([0xff, 0xfe])),
